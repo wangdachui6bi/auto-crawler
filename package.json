@@ -1,0 +1,27 @@
+{
+  "name": "crawler-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Electron app for document-driven crawler TypeScript generation",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev": "vite",
+    "dev:electron": "electron .",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.node.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.renderer.json && tsc -p tsconfig.node.json --noEmit"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.1",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "electron": "^35.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vue-tsc": "^2.2.0"
+  }
+}
