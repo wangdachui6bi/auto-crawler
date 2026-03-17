@@ -41,6 +41,22 @@
               <li v-for="item in imported.extraction.warnings" :key="item">{{ item }}</li>
             </ul>
           </div>
+
+          <div v-if="imported.extraction.tasks.length" class="hint-block">
+            <h3>识别到的任务</h3>
+            <div class="task-list">
+              <button
+                v-for="task in imported.extraction.tasks"
+                :key="task.id"
+                class="task-chip"
+                :class="{ 'task-chip--active': selectedTask?.id === task.id }"
+                type="button"
+                @click="selectTask(task.id)"
+              >
+                {{ task.title }}
+              </button>
+            </div>
+          </div>
         </div>
       </SectionCard>
 
@@ -79,6 +95,16 @@
           </label>
 
           <label>
+            <span>生成预设</span>
+            <input v-model="form.generatorPreset" readonly />
+          </label>
+
+          <label>
+            <span>模板类型</span>
+            <input v-model="form.templateKind" readonly />
+          </label>
+
+          <label>
             <span>日期范围</span>
             <input v-model="form.dateRangeHint" placeholder="例如：[-7, 1]" />
           </label>
@@ -104,6 +130,21 @@
           </label>
 
           <label class="form-grid__full">
+            <span>业务含义</span>
+            <input v-model="form.businessMeaning" placeholder="例如：每月月中更新 M-1 月的省内现货月度结算数据" />
+          </label>
+
+          <label>
+            <span>更新频率</span>
+            <input v-model="form.frequencyText" placeholder="例如：每月月中更新 M-1 月的数据" />
+          </label>
+
+          <label>
+            <span>维度</span>
+            <input v-model="form.dimensionText" placeholder="例如：日 / 48点 / 月" />
+          </label>
+
+          <label class="form-grid__full">
             <span>输出字段</span>
             <textarea
               :value="form.outputFields.join('\n')"
@@ -121,6 +162,11 @@
               placeholder="每行一个响应字段 key，例如 datatime / zdl"
               @input="updateResponseHints(($event.target as HTMLTextAreaElement).value)"
             />
+          </label>
+
+          <label class="form-grid__full">
+            <span>规则备注</span>
+            <textarea :value="form.notes.join('\n')" rows="3" readonly />
           </label>
 
           <label class="form-grid__full">
@@ -168,6 +214,7 @@
             <p>目标平台：{{ result.profile.name }}</p>
             <p>目标目录：{{ result.profile.provinceDir }}</p>
             <p>目标 bucket：{{ result.registration.optionBucket }}</p>
+            <p>生成预设：{{ form.generatorPreset }}</p>
           </div>
 
           <div v-if="result.analysis.warnings.length" class="warning-block">
@@ -250,11 +297,13 @@ const {
   writing,
   result,
   imported,
+  selectedTask,
   writePreview,
   writeResult,
   error,
   submit,
   importDocument,
+  selectTask,
   previewDiff,
   applyWrite,
   updateOutputFields,

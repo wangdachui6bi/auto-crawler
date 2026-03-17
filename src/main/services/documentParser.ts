@@ -7,7 +7,8 @@ import type {
   PlatformId,
   RequirementExtraction,
   RequirementSourceType,
-} from '../../shared/types';
+  RequirementTask,
+} from '../../shared/types.js';
 
 const FIELD_KEYWORDS = ['输出字段', '展示字段', '返回字段', '字段列表', '表头', '字段名称'];
 const FEATURE_KEYWORDS = ['需求名称', '功能名称', '功能点', '需求标题', '名称'];
@@ -116,6 +117,126 @@ function inferPlatformHints(rawText: string): PlatformId[] {
   return hints;
 }
 
+function normalizeTaskTitle(title: string): string {
+  return normalizeWhitespace(title.replace(/^\d+\.\s*/, ''));
+}
+
+function toTaskId(title: string): string {
+  return normalizeTaskTitle(title)
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+}
+
+function detectPhzjxPreset(title: string): RequirementTask['generatorPreset'] {
+  if (title.includes('省内现货模拟月度结算_用电侧')) {
+    return 'phzjx_monthly_in_province_spot_simulated_settlement_electricity_side';
+  }
+  if (title.includes('24时段结算明细')) {
+    return 'phzjx_daily_in_province_spot_simulated_settlement_24_period_detail_electricity_side';
+  }
+  if (title.includes('现货日结算汇总')) {
+    return 'phzjx_daily_in_province_spot_simulated_settlement_summary_electricity_side';
+  }
+  return 'generic';
+}
+
+function inferTaskBucket(title: string, frequencyText?: string): OptionBucket {
+  const source = `${title}\n${frequencyText ?? ''}`;
+  if (/月|月度/.test(source)) {
+    return 'monthlyDataOptions';
+  }
+  return 'dailyDataOptions';
+}
+
+function inferTaskDateRange(title: string): string {
+  if (/月|月度/.test(title)) {
+    return '[-2, 1]';
+  }
+  return '[-7, 1]';
+}
+
+function inferTaskRequestUrl(title: string): string | undefined {
+  const preset = detectPhzjxPreset(title);
+  if (preset === 'phzjx_monthly_in_province_spot_simulated_settlement_electricity_side') {
+    return '/px-jx-settlement-out//SpotSbsMonth/loadYdc';
+  }
+  if (preset === 'phzjx_daily_in_province_spot_simulated_settlement_summary_electricity_side') {
+    return '/px-jx-settlement-out//SpotYdcSbsDay/loadSbsDay';
+  }
+  if (preset === 'phzjx_daily_in_province_spot_simulated_settlement_24_period_detail_electricity_side') {
+    return '/px-jx-settlement-out//SpotYdcSbsDay/loadSbs24Seg';
+  }
+  return undefined;
+}
+
+function buildTaskMenuPath(title: string): string {
+  const normalized = normalizeTaskTitle(title);
+  return normalized.replace('-', ' / ');
+}
+
+function parseTaskSections(rawText: string): RequirementTask[] {
+  const lines = rawText
+    .split('\n')
+    .map((line) => normalizeWhitespace(line))
+    .filter(Boolean);
+
+  const taskBlocks: Array<{ title: string; lines: string[] }> = [];
+  let currentTask: { title: string; lines: string[] } | null = null;
+
+  for (const line of lines) {
+    if (/^\d+\.\s+/.test(line)) {
+      if (currentTask) {
+        taskBlocks.push(currentTask);
+      }
+      currentTask = {
+        title: normalizeTaskTitle(line),
+        lines: [],
+      };
+      continue;
+    }
+    if (currentTask) {
+      currentTask.lines.push(line);
+    }
+  }
+  if (currentTask) {
+    taskBlocks.push(currentTask);
+  }
+
+  return taskBlocks.map((taskBlock) => {
+    const dataLine = taskBlock.lines.find((line) => line.startsWith('数据项：'));
+    const outputFields = dataLine ? splitCandidateValues(dataLine.replace(/^数据项：/, '')) : [];
+    const notes = taskBlock.lines.filter((line) => /合计|全市场合计|去除|接入/.test(line));
+    const frequencyText = taskBlock.lines.find((line) => line.startsWith('频率：'))?.replace(/^频率：/, '');
+    const businessMeaning = taskBlock.lines.find((line) => line.startsWith('业务含义：'))?.replace(/^业务含义：/, '');
+    const dimensionText = taskBlock.lines.find((line) => line.startsWith('维度：'))?.replace(/^维度：/, '');
+    const contentText = taskBlock.lines.find((line) => line.startsWith('内容：'))?.replace(/^内容：/, '');
+    const generatorPreset = detectPhzjxPreset(taskBlock.title);
+    const recommendedBucket = inferTaskBucket(taskBlock.title, frequencyText);
+
+    return {
+      id: toTaskId(taskBlock.title),
+      title: taskBlock.title,
+      menuPath: buildTaskMenuPath(taskBlock.title),
+      featureName: taskBlock.title.includes('-') ? taskBlock.title.split('-').slice(1).join('-') : taskBlock.title,
+      businessMeaning,
+      frequencyText,
+      dimensionText,
+      contentText,
+      outputFields,
+      notes,
+      recommendedPlatformId: taskBlock.title.includes('我的结算') ? 'PHZJX' : undefined,
+      recommendedBucket,
+      dateRangeHint: inferTaskDateRange(taskBlock.title),
+      requestMethod: inferTaskRequestUrl(taskBlock.title) ? 'POST' : undefined,
+      requestUrl: inferTaskRequestUrl(taskBlock.title),
+      responseFieldHints: [],
+      generatorPreset,
+      templateKind: 'csv',
+    };
+  });
+}
+
 function extractFirstByKeywords(lines: string[], keywords: string[]): string | undefined {
   for (const keyword of keywords) {
     const exact = lines.find((line) => new RegExp(`${keyword}\\s*[:：]`).test(line));
@@ -217,6 +338,7 @@ function buildExtraction(rawText: string, tables: string[][], sourceType: Requir
   const outputFields = extractFieldsFromText(lines, tables);
   const request = extractRequest(rawText);
   const recommendedBucket = inferBucket(rawText, menuPath);
+  const tasks = parseTaskSections(rawText);
   const warnings: string[] = [];
 
   if (!featureName) {
@@ -244,6 +366,7 @@ function buildExtraction(rawText: string, tables: string[][], sourceType: Requir
     dateRangeHint: inferDateRangeHint(recommendedBucket),
     platformHints: inferPlatformHints(rawText),
     warnings,
+    tasks,
   };
 }
 
@@ -399,15 +522,22 @@ export async function importRequirementDocument(filePath: string): Promise<Impor
     extraction,
     suggestedInput: {
       docPath: filePath,
-      featureName: extraction.featureName ?? '',
-      menuPath: extraction.menuPath ?? '',
+      templateKind: extraction.tasks[0]?.templateKind ?? 'csv',
+      selectedTaskId: extraction.tasks[0]?.id,
+      featureName: extraction.tasks[0]?.featureName ?? extraction.featureName ?? '',
+      menuPath: extraction.tasks[0]?.menuPath ?? extraction.menuPath ?? '',
+      businessMeaning: extraction.tasks[0]?.businessMeaning,
+      frequencyText: extraction.tasks[0]?.frequencyText,
+      dimensionText: extraction.tasks[0]?.dimensionText,
       requirementText: extraction.rawText,
-      outputFields: extraction.outputFields,
-      requestMethod: extraction.requestMethod,
-      requestUrl: extraction.requestUrl,
-      responseFieldHints: extraction.responseFieldHints,
-      targetBucket: extraction.recommendedBucket,
-      dateRangeHint: extraction.dateRangeHint,
+      outputFields: extraction.tasks[0]?.outputFields ?? extraction.outputFields,
+      requestMethod: extraction.tasks[0]?.requestMethod ?? extraction.requestMethod,
+      requestUrl: extraction.tasks[0]?.requestUrl ?? extraction.requestUrl,
+      responseFieldHints: extraction.tasks[0]?.responseFieldHints ?? extraction.responseFieldHints,
+      targetBucket: extraction.tasks[0]?.recommendedBucket ?? extraction.recommendedBucket,
+      dateRangeHint: extraction.tasks[0]?.dateRangeHint ?? extraction.dateRangeHint,
+      notes: extraction.tasks[0]?.notes ?? [],
+      generatorPreset: extraction.tasks[0]?.generatorPreset ?? 'generic',
     },
   };
 }

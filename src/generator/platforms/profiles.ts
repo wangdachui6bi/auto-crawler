@@ -1,4 +1,4 @@
-import type { PlatformProfile } from '@shared/types';
+import type { PlatformProfile } from '../../shared/types.js';
 
 export const platformProfiles: PlatformProfile[] = [
   {

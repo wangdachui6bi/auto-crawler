@@ -1,11 +1,12 @@
 import { getPlatformProfile } from './platforms/profiles.js';
 import {
   buildOptionIndexSnippet,
+  buildSupportArtifacts,
   buildSpiderArtifact,
   buildSpiderIndexSnippet,
   getExportName,
 } from './templates/spiderTemplate.js';
-import type { GenerationInput, GenerationResult, RequirementExtraction } from '@shared/types';
+import type { GenerationInput, GenerationResult, RequirementExtraction } from '../shared/types.js';
 
 function extractHints(extraction: RequirementExtraction, input: GenerationInput): string[] {
   return [
@@ -15,8 +16,12 @@ function extractHints(extraction: RequirementExtraction, input: GenerationInput)
   ].slice(0, 10);
 }
 
-function buildSpiderImportPath(featureName: string, fallbacks: string[]): string {
-  return `./${getExportName(featureName, fallbacks)}`;
+function buildSpiderImportPath(featureName: string, fallbacks: string[], preset: GenerationInput['generatorPreset']): string {
+  const exportName = getExportName(featureName, fallbacks, preset);
+  if (preset?.startsWith('phzjx_')) {
+    return `./private/${exportName}`;
+  }
+  return `./${exportName}`;
 }
 
 export function generateCrawlerDraft(input: GenerationInput, extraction: RequirementExtraction): GenerationResult {
@@ -24,6 +29,7 @@ export function generateCrawlerDraft(input: GenerationInput, extraction: Require
   const namingHints = [input.requestUrl ?? '', ...input.responseFieldHints];
   const artifacts = [
     buildSpiderArtifact(input, profile),
+    ...buildSupportArtifacts(input, profile),
     buildSpiderIndexSnippet(input, profile),
     buildOptionIndexSnippet(input, profile),
   ];
@@ -41,11 +47,11 @@ export function generateCrawlerDraft(input: GenerationInput, extraction: Require
       warnings: extraction.warnings,
     },
     registration: {
-      exportName: getExportName(input.featureName, namingHints),
+      exportName: getExportName(input.featureName, namingHints, input.generatorPreset),
       displayName: input.featureName,
       optionBucket: input.targetBucket,
       dateRangeHint: input.dateRangeHint,
-      spiderImportPath: buildSpiderImportPath(input.featureName, namingHints),
+      spiderImportPath: buildSpiderImportPath(input.featureName, namingHints, input.generatorPreset),
     },
     artifacts,
     nextSteps: [

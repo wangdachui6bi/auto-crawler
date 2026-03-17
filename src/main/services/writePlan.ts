@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { AppContext, FileDiff, GenerationResult, WritePlanApplyResult, WritePlanPreview } from '../../shared/types';
+import type { AppContext, FileDiff, GenerationResult, WritePlanApplyResult, WritePlanPreview } from '../../shared/types.js';
 
 const FRONTEND_MONKEY_CANDIDATES = [
   path.resolve(process.cwd(), '../luminai-crawler-frontend/frontend_monkey'),
@@ -135,7 +135,7 @@ function buildFileDiff(targetPath: string, before: string, after: string): FileD
 }
 
 export async function resolveAppContext(): Promise<AppContext> {
-  const existing = [];
+  const existing: string[] = [];
   for (const candidate of FRONTEND_MONKEY_CANDIDATES) {
     if (await fileExists(candidate)) {
       existing.push(candidate);
@@ -160,14 +160,18 @@ export async function previewWritePlan(result: GenerationResult): Promise<WriteP
     };
   }
 
-  const spiderArtifact = result.artifacts.find((item) => item.kind === 'spider');
+  const fileArtifacts = result.artifacts.filter((item) => item.kind === 'spider' || item.kind === 'support');
+  const spiderArtifact = fileArtifacts.find((item) => item.kind === 'spider');
   if (!spiderArtifact) {
     throw new Error('缺少 spider 生成结果');
   }
 
-  const spiderPath = path.resolve(context.frontendMonkeyRoot, spiderArtifact.path);
-  const spiderBefore = await loadFile(spiderPath);
-  const spiderAfter = spiderArtifact.content;
+  const fileDiffs: FileDiff[] = [];
+  for (const artifact of fileArtifacts) {
+    const targetPath = path.resolve(context.frontendMonkeyRoot, artifact.path);
+    const before = await loadFile(targetPath);
+    fileDiffs.push(buildFileDiff(targetPath, before, artifact.content));
+  }
 
   const spiderIndexPath = path.resolve(context.frontendMonkeyRoot, result.profile.spiderIndexPath);
   const spiderIndexBefore = await loadFile(spiderIndexPath);
@@ -192,7 +196,7 @@ export async function previewWritePlan(result: GenerationResult): Promise<WriteP
     canWrite: true,
     warnings,
     diffs: [
-      buildFileDiff(spiderPath, spiderBefore, spiderAfter),
+      ...fileDiffs,
       buildFileDiff(spiderIndexPath, spiderIndexBefore, spiderIndexAfter),
       buildFileDiff(optionIndexPath, optionIndexBefore, optionIndexAfter),
     ],

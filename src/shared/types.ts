@@ -1,6 +1,12 @@
 export type PlatformId = 'PHDJS' | 'PHBSD' | 'PHZJX';
 
 export type RequirementSourceType = 'docx' | 'xlsx' | 'text' | 'unknown';
+export type GeneratorPresetId =
+  | 'generic'
+  | 'phzjx_monthly_in_province_spot_simulated_settlement_electricity_side'
+  | 'phzjx_daily_in_province_spot_simulated_settlement_summary_electricity_side'
+  | 'phzjx_daily_in_province_spot_simulated_settlement_24_period_detail_electricity_side';
+export type TemplateKind = 'csv' | 'file';
 
 export type OptionBucket =
   | 'dailyDataOptions'
@@ -39,13 +45,40 @@ export interface RequirementExtraction {
   dateRangeHint: string;
   platformHints: PlatformId[];
   warnings: string[];
+  tasks: RequirementTask[];
+}
+
+export interface RequirementTask {
+  id: string;
+  title: string;
+  menuPath: string;
+  featureName: string;
+  templateKind: TemplateKind;
+  businessMeaning?: string;
+  frequencyText?: string;
+  dimensionText?: string;
+  contentText?: string;
+  outputFields: string[];
+  notes: string[];
+  recommendedPlatformId?: PlatformId;
+  recommendedBucket: OptionBucket;
+  dateRangeHint: string;
+  requestMethod?: string;
+  requestUrl?: string;
+  responseFieldHints: string[];
+  generatorPreset: GeneratorPresetId;
 }
 
 export interface GenerationInput {
   docPath: string;
   platformId: PlatformId;
+  selectedTaskId?: string;
+  templateKind: TemplateKind;
   featureName: string;
   menuPath: string;
+  businessMeaning?: string;
+  frequencyText?: string;
+  dimensionText?: string;
   requirementText: string;
   outputFields: string[];
   requestMethod?: string;
@@ -53,10 +86,12 @@ export interface GenerationInput {
   responseFieldHints: string[];
   targetBucket: OptionBucket;
   dateRangeHint: string;
+  notes: string[];
+  generatorPreset: GeneratorPresetId;
 }
 
 export interface GeneratedArtifact {
-  kind: 'spider' | 'spiderIndex' | 'optionIndex';
+  kind: 'spider' | 'spiderIndex' | 'optionIndex' | 'support';
   path: string;
   content: string;
   description: string;

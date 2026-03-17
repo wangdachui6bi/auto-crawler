@@ -239,6 +239,28 @@ textarea {
   margin-top: 18px;
 }
 
+.task-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.task-chip {
+  padding: 10px 14px;
+  border: 1px solid rgba(47, 37, 28, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 253, 248, 0.9);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.task-chip--active {
+  border-color: rgba(179, 92, 46, 0.45);
+  background: var(--accent-soft);
+  color: #7f3e18;
+  font-weight: 700;
+}
+
 .tag {
   padding: 8px 12px;
   border-radius: 999px;
