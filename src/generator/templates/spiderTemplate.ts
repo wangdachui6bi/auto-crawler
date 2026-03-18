@@ -228,16 +228,15 @@ function buildTitle(input: GenerationInput): string[] {
 }
 
 function buildFieldMapping(title: string[], responseFieldHints: string[]): Array<[string, string]> {
-  return title.map((label, index) => {
-    if (label === '日期') {
-      return [label, 'this.date'];
-    }
-    return [label, responseFieldHints[index - 1] ?? `TODO_${index}`];
-  });
+  return title
+    .filter((label) => label !== '日期')
+    .map((label, index) => [label, responseFieldHints[index] ?? `TODO_${index + 1}`]);
 }
 
 function renderMappingObject(mapping: Array<[string, string]>): string {
-  return mapping
+  return mapping.length === 0
+    ? '  // TODO: 补充字段映射'
+    : mapping
     .map(([label, value]) => `  '${escapeSingleQuotes(label)}': ${value === 'this.date' ? value : `'${escapeSingleQuotes(value)}'`},`)
     .join('\n');
 }
@@ -554,8 +553,11 @@ class ${className} extends CsvTableBase {
     data.forEach((item: any) => {
       result.push(
         this.title.map((columnName) => {
+          if (columnName === '日期') {
+            return this.date;
+          }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return fieldKey === 'this.date' ? this.date : item[fieldKey] ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });
@@ -649,8 +651,11 @@ class ${className} extends CsvTableBase {
     data.forEach((item: any) => {
       result.push(
         this.title.map((columnName) => {
+          if (columnName === '日期') {
+            return this.date;
+          }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return fieldKey === 'this.date' ? this.date : item[fieldKey] ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });
@@ -736,8 +741,11 @@ class ${className} extends CsvTableBase {
     data.forEach((item: any) => {
       result.push(
         this.title.map((columnName) => {
+          if (columnName === '日期') {
+            return this.date;
+          }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return fieldKey === 'this.date' ? this.date : item[fieldKey] ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });

@@ -103,18 +103,8 @@ function inferDateRangeHint(bucket: OptionBucket): string {
   }
 }
 
-function inferPlatformHints(rawText: string): PlatformId[] {
-  const hints: PlatformId[] = [];
-  if (/江苏/.test(rawText)) {
-    hints.push('PHDJS');
-  }
-  if (/山东/.test(rawText)) {
-    hints.push('PHBSD');
-  }
-  if (/江西/.test(rawText)) {
-    hints.push('PHZJX');
-  }
-  return hints;
+function inferPlatformHints(_rawText: string): PlatformId[] {
+  return [];
 }
 
 function normalizeTaskTitle(title: string): string {
@@ -156,6 +146,16 @@ function inferTaskDateRange(title: string): string {
   return '[-7, 1]';
 }
 
+function inferTemplateKind(contentText?: string, outputFields: string[] = []): RequirementTask['templateKind'] {
+  if (contentText?.includes('文件')) {
+    return 'file';
+  }
+  if (outputFields.length === 1 && outputFields[0] === '文件') {
+    return 'file';
+  }
+  return 'csv';
+}
+
 function inferTaskRequestUrl(title: string): string | undefined {
   const preset = detectPhzjxPreset(title);
   if (preset === 'phzjx_monthly_in_province_spot_simulated_settlement_electricity_side') {
@@ -173,6 +173,15 @@ function inferTaskRequestUrl(title: string): string | undefined {
 function buildTaskMenuPath(title: string): string {
   const normalized = normalizeTaskTitle(title);
   return normalized.replace('-', ' / ');
+}
+
+function getLastMenuLeaf(title: string): string {
+  const normalized = normalizeTaskTitle(title);
+  const parts = normalized
+    .split('-')
+    .map((item) => normalizeWhitespace(item))
+    .filter(Boolean);
+  return parts[parts.length - 1] ?? normalized;
 }
 
 function parseTaskSections(rawText: string): RequirementTask[] {
@@ -205,12 +214,14 @@ function parseTaskSections(rawText: string): RequirementTask[] {
 
   return taskBlocks.map((taskBlock) => {
     const dataLine = taskBlock.lines.find((line) => line.startsWith('数据项：'));
-    const outputFields = dataLine ? splitCandidateValues(dataLine.replace(/^数据项：/, '')) : [];
+    const rawOutputFields = dataLine ? splitCandidateValues(dataLine.replace(/^数据项：/, '')) : [];
     const notes = taskBlock.lines.filter((line) => /合计|全市场合计|去除|接入/.test(line));
     const frequencyText = taskBlock.lines.find((line) => line.startsWith('频率：'))?.replace(/^频率：/, '');
     const businessMeaning = taskBlock.lines.find((line) => line.startsWith('业务含义：'))?.replace(/^业务含义：/, '');
     const dimensionText = taskBlock.lines.find((line) => line.startsWith('维度：'))?.replace(/^维度：/, '');
     const contentText = taskBlock.lines.find((line) => line.startsWith('内容：'))?.replace(/^内容：/, '');
+    const templateKind = inferTemplateKind(contentText, rawOutputFields);
+    const outputFields = templateKind === 'file' ? [] : rawOutputFields;
     const generatorPreset = detectPhzjxPreset(taskBlock.title);
     const recommendedBucket = inferTaskBucket(taskBlock.title, frequencyText);
 
@@ -218,21 +229,21 @@ function parseTaskSections(rawText: string): RequirementTask[] {
       id: toTaskId(taskBlock.title),
       title: taskBlock.title,
       menuPath: buildTaskMenuPath(taskBlock.title),
-      featureName: taskBlock.title.includes('-') ? taskBlock.title.split('-').slice(1).join('-') : taskBlock.title,
+      featureName: getLastMenuLeaf(taskBlock.title),
       businessMeaning,
       frequencyText,
       dimensionText,
       contentText,
       outputFields,
       notes,
-      recommendedPlatformId: taskBlock.title.includes('我的结算') ? 'PHZJX' : undefined,
+      recommendedPlatformId: undefined,
       recommendedBucket,
       dateRangeHint: inferTaskDateRange(taskBlock.title),
       requestMethod: inferTaskRequestUrl(taskBlock.title) ? 'POST' : undefined,
       requestUrl: inferTaskRequestUrl(taskBlock.title),
       responseFieldHints: [],
       generatorPreset,
-      templateKind: 'csv',
+      templateKind,
     };
   });
 }

@@ -67,9 +67,6 @@ function applyTaskToForm(form: GenerationInput, task: RequirementTask) {
   form.dateRangeHint = task.dateRangeHint;
   form.notes = task.notes;
   form.generatorPreset = task.generatorPreset;
-  if (task.recommendedPlatformId) {
-    form.platformId = task.recommendedPlatformId;
-  }
 }
 
 function toPayload(form: GenerationInput): GenerationInput {
@@ -131,8 +128,6 @@ export function useGenerator() {
       selectedTask.value = nextSelectedTask;
       if (nextSelectedTask) {
         applyTaskToForm(form, nextSelectedTask);
-      } else if (nextImported.extraction.platformHints.length === 1) {
-        form.platformId = nextImported.extraction.platformHints[0];
       }
       result.value = null;
       writePreview.value = null;
