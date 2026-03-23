@@ -11,10 +11,12 @@ export type TemplateKind = 'csv' | 'file';
 export type OptionBucket =
   | 'dailyDataOptions'
   | 'monthlyDataOptions'
+  | 'quarterlyDataOptions'
   | 'yearlyDataOptions'
   | 'realTimeDataOptions'
   | 'privateDailyDataOptions'
   | 'privateMonthlyDataOptions'
+  | 'privateYearlyDataOptions'
   | 'privateGenerationDailyDataOptions'
   | 'privateConsumptionDailyDataOptions';
 
@@ -83,6 +85,7 @@ export interface GenerationInput {
   outputFields: string[];
   requestMethod?: string;
   requestUrl?: string;
+  responseRowsPath?: string;
   responseFieldHints: string[];
   targetBucket: OptionBucket;
   dateRangeHint: string;
@@ -106,6 +109,7 @@ export interface GenerationRegistration {
 }
 
 export interface GenerationResult {
+  input: GenerationInput;
   profile: PlatformProfile;
   analysis: {
     assumptions: string[];
@@ -148,4 +152,64 @@ export interface WritePlanPreview {
 export interface WritePlanApplyResult {
   frontendMonkeyRoot: string;
   writtenFiles: string[];
+}
+
+export interface PlatformLoginInput {
+  platformUrl: string;
+  marketId: string;
+  username: string;
+  luminUser: string;
+  luminPass: string;
+  menuPath?: string;
+  screenshotPath?: string;
+  featureName?: string;
+  outputFields?: string[];
+}
+
+export interface PlatformRequestTrace {
+  url: string;
+  method: string;
+  status?: number;
+  resourceType: string;
+  startedAt: string;
+  finishedAt?: string;
+  failureText?: string;
+  contentType?: string;
+  responseBodySnippet?: string;
+  responseFieldPaths: string[];
+  matchedFields: string[];
+  score: number;
+}
+
+export interface PlatformLoginResult {
+  success: boolean;
+  tokenOk: boolean;
+  dashboardOk: boolean;
+  selectedAccount?: string;
+  selectedAccountName?: string;
+  finalUrl: string;
+  screenshotPath?: string;
+  logFilePath?: string;
+  menuPath?: string;
+  menuNavigation: string[];
+  traces: PlatformRequestTrace[];
+  suggestedTrace: PlatformRequestTrace | null;
+  logs: string[];
+  rawOutput: string;
+}
+
+export interface PlatformLoginProgress {
+  step: 'auth' | 'account' | 'platform' | 'menu' | 'analyze' | 'done' | 'error' | 'log';
+  message: string;
+  at: string;
+}
+
+export interface PlatformAnalyzeGenerateInput {
+  login: PlatformLoginInput;
+  generation: GenerationInput;
+}
+
+export interface PlatformAnalyzeGenerateResult {
+  login: PlatformLoginResult;
+  generation: GenerationResult;
 }

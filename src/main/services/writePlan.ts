@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { AppContext, FileDiff, GenerationResult, WritePlanApplyResult, WritePlanPreview } from '../../shared/types.js';
+import type { AppContext, FileDiff, GenerationResult, OptionBucket, WritePlanApplyResult, WritePlanPreview } from '../../shared/types.js';
 
 const FRONTEND_MONKEY_CANDIDATES = [
   path.resolve(process.cwd(), '../luminai-crawler-frontend/frontend_monkey'),
@@ -62,20 +62,79 @@ function normalizeImportPath(importPath: string): string {
   return importPath.replace(/\\/g, '/').replace(/\.ts$/, '');
 }
 
+function findMatchingBrace(content: string, objectStart: number): number {
+  let depth = 0;
+  for (let index = objectStart; index < content.length; index += 1) {
+    const char = content[index];
+    if (char === '{') {
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
+function shouldIncludeDateRange(bucket: OptionBucket): boolean {
+  return [
+    'dailyDataOptions',
+    'realTimeDataOptions',
+    'privateDailyDataOptions',
+    'privateGenerationDailyDataOptions',
+    'privateConsumptionDailyDataOptions',
+  ].includes(bucket);
+}
+
 function insertSpiderIndex(content: string, importPath: string, exportName: string): string {
   let next = content;
   const importStatement = `import ${exportName} from '${normalizeImportPath(importPath)}';`;
   if (!next.includes(importStatement)) {
-    const lastImportIndex = next.lastIndexOf('import ');
-    const insertAt = next.indexOf('\n', lastImportIndex) + 1;
+    const importMatches = [...next.matchAll(/^import\s.+;$/gm)];
+    const lastImport = importMatches.at(-1);
+    const insertAt = lastImport ? lastImport.index! + lastImport[0].length + 1 : 0;
     next = `${next.slice(0, insertAt)}${importStatement}\n${next.slice(insertAt)}`;
   }
 
-  const exportToken = `  ${exportName},`;
-  if (!next.includes(exportToken)) {
-    const objectCloseIndex = next.lastIndexOf('};');
-    next = `${next.slice(0, objectCloseIndex)}${exportToken}\n${next.slice(objectCloseIndex)}`;
+  const exportBlockStart = next.indexOf('export default {');
+  if (exportBlockStart < 0) {
+    throw new Error('未找到 spiderFunc/index.ts 中的 export default 对象');
   }
+  const objectStart = next.indexOf('{', exportBlockStart);
+  const objectEnd = findMatchingBrace(next, objectStart);
+  if (objectStart < 0 || objectEnd < 0) {
+    throw new Error('无法解析 spiderFunc/index.ts 的 export default 对象');
+  }
+
+  const body = next.slice(objectStart + 1, objectEnd);
+  const tail = next.slice(objectEnd + 1);
+  const strayEntries = [
+    ...[...tail.matchAll(/;\s*([A-Za-z_$][\w$]*)\s*,/g)].map((item) => item[1]),
+    ...[...tail.matchAll(/^\s*([A-Za-z_$][\w$]*)\s*,\s*$/gm)].map((item) => item[1]),
+  ];
+  const cleanedTail = tail
+    .replace(/;\s*[A-Za-z_$][\w$]*\s*,/g, ';')
+    .replace(/^\s*[A-Za-z_$][\w$]*,\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n');
+  const existingEntries = new Set<string>([
+    ...[...body.matchAll(/^\s*([A-Za-z_$][\w$]*)\s*,\s*$/gm)].map((item) => item[1]),
+    ...strayEntries,
+  ]);
+  const entriesToAppend = strayEntries.filter((item, index) => strayEntries.indexOf(item) === index);
+  if (!existingEntries.has(exportName)) {
+    entriesToAppend.push(exportName);
+  }
+  if (entriesToAppend.length === 0) {
+    return `${next.slice(0, objectEnd + 1)}${cleanedTail}`;
+  }
+
+  const normalizedBody = body.replace(/\s+$/, '');
+  const appendedBody = `${normalizedBody}${normalizedBody.endsWith('\n') ? '' : '\n'}${entriesToAppend
+    .map((item) => `  ${item},`)
+    .join('\n')}\n`;
+  next = `${next.slice(0, objectStart + 1)}${appendedBody}${next.slice(objectEnd, objectEnd + 1)}${cleanedTail}`;
 
   return next;
 }
@@ -96,7 +155,20 @@ function findMatchingBracket(content: string, arrayStart: number): number {
   return -1;
 }
 
-function insertOptionIndex(content: string, bucket: string, displayName: string, exportName: string, dateRangeHint: string): string {
+function buildOptionBlock(bucket: OptionBucket, displayName: string, exportName: string, dateRangeHint: string): string {
+  const lines = [
+    '  {',
+    `    name: '${displayName}',`,
+    `    value: spiderFunc.${exportName},`,
+  ];
+  if (shouldIncludeDateRange(bucket)) {
+    lines.push(`    dateRange: ${dateRangeHint},`);
+  }
+  lines.push('  },');
+  return `${lines.join('\n')}\n`;
+}
+
+function insertOptionIndex(content: string, bucket: OptionBucket, displayName: string, exportName: string, dateRangeHint: string): string {
   const bucketStart = content.indexOf(`export const ${bucket} = [`);
   if (bucketStart < 0) {
     throw new Error(`未找到菜单数组 ${bucket}`);
@@ -106,7 +178,11 @@ function insertOptionIndex(content: string, bucket: string, displayName: string,
   if (arrayEnd < 0) {
     throw new Error(`无法解析菜单数组 ${bucket}`);
   }
-  const optionBlock = `  {\n    name: '${displayName}',\n    value: spiderFunc.${exportName},\n    dateRange: ${dateRangeHint},\n  },\n`;
+  const arrayBody = content.slice(arrayStart + 1, arrayEnd);
+  if (arrayBody.includes(`value: spiderFunc.${exportName}`)) {
+    return content;
+  }
+  const optionBlock = buildOptionBlock(bucket, displayName, exportName, dateRangeHint);
   return `${content.slice(0, arrayEnd)}${optionBlock}${content.slice(arrayEnd)}`;
 }
 

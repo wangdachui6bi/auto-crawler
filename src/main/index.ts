@@ -4,8 +4,14 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import { generateCrawlerDraft } from '../generator/index.js';
 import { importRequirementDocument } from './services/documentParser.js';
+import { cancelPlatformLogin, runPlatformLogin } from './services/platformLogin.js';
 import { applyWritePlan, previewWritePlan, resolveAppContext } from './services/writePlan.js';
-import type { GenerationInput } from '../shared/types.js';
+import type {
+  GenerationInput,
+  PlatformAnalyzeGenerateInput,
+  PlatformLoginInput,
+  PlatformLoginProgress,
+} from '../shared/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +33,103 @@ function handleIpc<Args extends unknown[], Result>(
       throw error;
     }
   });
+}
+
+function normalizeLabel(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[（(].*?[）)]/g, '')
+    .replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+}
+
+function inferResponseRowsPath(paths: string[]): string | undefined {
+  const candidates = new Map<string, number>();
+  for (const path of paths) {
+    const marker = path.indexOf('[]');
+    if (marker === -1) {
+      continue;
+    }
+    const prefix = path.slice(0, marker + 2).replace(/\[\]$/, '');
+    candidates.set(prefix, (candidates.get(prefix) ?? 0) + 1);
+  }
+  return [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+function inferRowKeys(paths: string[], rowsPath?: string): string[] {
+  const prefix = rowsPath ? `${rowsPath}[].` : '';
+  const keys = new Set<string>();
+  for (const path of paths) {
+    if (!prefix || !path.startsWith(prefix)) {
+      continue;
+    }
+    const nested = path.slice(prefix.length);
+    if (!nested) {
+      continue;
+    }
+    keys.add(nested);
+  }
+  return [...keys];
+}
+
+function scoreKeyForLabel(label: string, key: string) {
+  const normalizedLabel = normalizeLabel(label);
+  const normalizedLeaf = normalizeLabel(label.split('-').pop() ?? label);
+  const upperKey = key.toUpperCase();
+  let score = 0;
+
+  if (normalizedLeaf && normalizeLabel(key).includes(normalizedLeaf)) {
+    score += 40;
+  }
+
+  const keywordRules: Array<[RegExp, RegExp]> = [
+    [/日期|结算日|月份|月度/, /(DATE|DAY|MONTH|MDATE|SBS_DAY|SBS_MONTH)/i],
+    [/时刻|时段/, /(PERIOD|TIME|KEY|SEG|POINT)/i],
+    [/状态/, /(STATE|STATUS)/i],
+    [/名称/, /(NAME|MC$|NAME$)/i],
+    [/时间/, /(TIME|DATE|UTIME|CFM_TIME)/i],
+    [/电量/, /(ENERGY|ENG|POWER|DL)/i],
+    [/电价|均价/, /(PRICE|DJ|JG)/i],
+    [/电费|费用|费/, /(FEE|FY|JE)/i],
+    [/负荷/, /(LOAD|FH)/i],
+    [/出力/, /(POWER|CL)/i],
+    [/输电|通道|断面|线路/, /(LINE|SECTION|PATH|CHANNEL|FLOW|POWER|DM|TX)/i],
+  ];
+
+  for (const [labelPattern, keyPattern] of keywordRules) {
+    if (labelPattern.test(label) && keyPattern.test(upperKey)) {
+      score += 18;
+    }
+  }
+
+  if (normalizedLabel && normalizeLabel(key).includes(normalizedLabel)) {
+    score += 24;
+  }
+
+  return score;
+}
+
+function inferResponseFieldHints(outputFields: string[], paths: string[], rowsPath?: string): string[] {
+  const rowKeys = inferRowKeys(paths, rowsPath);
+  const used = new Set<string>();
+  return outputFields
+    .filter((field) => !['日期', '文件'].includes(field))
+    .map((field) => {
+      const scored = rowKeys
+        .filter((key) => !used.has(key))
+        .map((key) => ({ key, score: scoreKeyForLabel(field, key) }))
+        .sort((a, b) => b.score - a.score);
+      const winner = scored[0];
+      if (winner && winner.score > 0) {
+        used.add(winner.key);
+        return winner.key;
+      }
+      const fallback = rowKeys.find((key) => !used.has(key));
+      if (fallback) {
+        used.add(fallback);
+        return fallback;
+      }
+      return field;
+    });
 }
 
 function escapeHtml(value: string): string {
@@ -196,6 +299,55 @@ app.whenReady().then(() => {
     const importResult = await importRequirementDocument(payload.docPath);
     const result = generateCrawlerDraft(payload, importResult.extraction);
     return applyWritePlan(result);
+  });
+
+  ipcMain.handle('platform:cancel', () => {
+    return cancelPlatformLogin();
+  });
+
+  ipcMain.handle('platform:login', async (event, payload: PlatformLoginInput) => {
+    try {
+      const sendProgress = (progress: PlatformLoginProgress) => {
+        event.sender.send('platform:login-progress', progress);
+      };
+      sendProgress({ step: 'auth', message: '正在校验 Lumin 账号并申请登录', at: new Date().toISOString() });
+      return await runPlatformLogin(payload, sendProgress);
+    } catch (error) {
+      console.error('[Crawler Studio][platform:login]', error);
+      throw error;
+    }
+  });
+
+  ipcMain.handle('platform:analyze-generate', async (event, payload: PlatformAnalyzeGenerateInput) => {
+    try {
+      const sendProgress = (progress: PlatformLoginProgress) => {
+        event.sender.send('platform:login-progress', progress);
+      };
+      sendProgress({ step: 'auth', message: '正在校验 Lumin 账号并申请登录', at: new Date().toISOString() });
+      const login = await runPlatformLogin(payload.login, sendProgress);
+      const responseRowsPath = inferResponseRowsPath(login.suggestedTrace?.responseFieldPaths ?? []);
+      const responseFieldHints = login.suggestedTrace?.responseFieldPaths?.length
+        ? inferResponseFieldHints(
+            payload.generation.outputFields,
+            login.suggestedTrace.responseFieldPaths,
+            responseRowsPath,
+          )
+        : payload.generation.responseFieldHints;
+      const nextGeneration = {
+        ...payload.generation,
+        requestMethod: login.suggestedTrace?.method ?? payload.generation.requestMethod,
+        requestUrl: login.suggestedTrace?.url ?? payload.generation.requestUrl,
+        responseRowsPath: responseRowsPath ?? payload.generation.responseRowsPath,
+        responseFieldHints,
+      };
+      sendProgress({ step: 'done', message: '接口结果已收到，正在生成代码草稿', at: new Date().toISOString() });
+      const importResult = await importRequirementDocument(nextGeneration.docPath);
+      const generation = generateCrawlerDraft(nextGeneration, importResult.extraction);
+      return { login, generation };
+    } catch (error) {
+      console.error('[Crawler Studio][platform:analyze-generate]', error);
+      throw error;
+    }
   });
 
   createWindow();

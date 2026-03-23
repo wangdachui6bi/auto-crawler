@@ -11,9 +11,126 @@
         <span>frontend_monkey：</span>
         <strong>{{ appContext?.frontendMonkeyRoot ?? '未自动发现，仅可预览' }}</strong>
       </div>
+      <div class="status-strip" :class="`status-strip--${statusTone}`">
+        <strong>当前状态</strong>
+        <span>{{ statusMessage }}</span>
+      </div>
     </section>
 
     <div class="app-grid">
+      <SectionCard
+        eyebrow="Status"
+        title="操作反馈"
+        description="每次点击按钮都会在这里记录开始、完成或失败，避免不知道当前卡在哪一步。"
+      >
+        <div v-if="error" class="error-banner">{{ error }}</div>
+        <div class="result-stack">
+          <div class="hint-block">
+            <h3>最近操作</h3>
+            <ul class="activity-log">
+              <li v-for="item in activityLog" :key="item.id" :class="`activity-log__item--${item.tone}`" class="activity-log__item">
+                <span class="activity-log__time">{{ item.at }}</span>
+                <span>{{ item.text }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        eyebrow="Inspect"
+        title="平台登录与接口探测"
+        description="登录指定市场后，自动进入目标菜单页面，抓取该页面下的请求，结合当前任务的数据项选出最像目标数据的接口，并自动回填后生成代码草稿。"
+      >
+        <form class="form-grid" @submit.prevent="loginPlatform">
+          <label>
+            <span>平台网址</span>
+            <input v-model="loginForm.platformUrl" placeholder="https://pmos.jx.sgcc.com.cn" />
+          </label>
+
+          <label>
+            <span>MarketId</span>
+            <input v-model="loginForm.marketId" placeholder="PHZJX" />
+          </label>
+
+          <label>
+            <span>平台用户名</span>
+            <input v-model="loginForm.username" placeholder="例如：jxdh01183" />
+          </label>
+
+          <label>
+            <span>Lumin 账号</span>
+            <input v-model="loginForm.luminUser" autocomplete="username" placeholder="例如：lumin_wk" />
+          </label>
+
+          <label>
+            <span>Lumin 密码</span>
+            <input v-model="loginForm.luminPass" type="password" autocomplete="current-password" placeholder="例如：lumin@2025" />
+          </label>
+
+          <label>
+            <span>菜单路径</span>
+            <input v-model="loginForm.menuPath" placeholder="例如：我的结算-省内现货模拟月度结算_用电侧" />
+          </label>
+
+          <div class="action-row action-row--wide">
+            <button class="primary-button" type="submit" :disabled="loggingIn || autoGenerating">
+              {{ loggingIn || autoGenerating ? '分析并生成中...' : '分析菜单接口并生成代码' }}
+            </button>
+            <button
+              v-if="loggingIn || autoGenerating"
+              class="secondary-button"
+              type="button"
+              @click="cancelLogin"
+            >
+              取消分析
+            </button>
+          </div>
+        </form>
+
+        <div class="hint-block result-stack--top-gap">
+          <h3>探测步骤</h3>
+          <div class="step-list">
+            <div v-for="item in loginSteps" :key="item.key" class="step-pill" :class="`step-pill--${item.status}`">
+              <span>{{ item.label }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="loginResult" class="result-stack result-stack--top-gap">
+          <div class="result-meta">
+            <p>最终地址：{{ loginResult.finalUrl }}</p>
+            <p>Dashboard：{{ loginResult.dashboardOk ? '已到达' : '未确认' }}</p>
+            <p>选中账号：{{ loginResult.selectedAccount }} / {{ loginResult.selectedAccountName }}</p>
+            <p v-if="loginResult.logFilePath">日志文件：{{ loginResult.logFilePath }}</p>
+          </div>
+
+          <div v-if="loginResult.suggestedTrace" class="hint-block">
+            <h3>推荐接口</h3>
+            <p>{{ loginResult.suggestedTrace.method }} · {{ loginResult.suggestedTrace.url }}</p>
+            <p>匹配字段：{{ loginResult.suggestedTrace.matchedFields.join('、') || '暂未命中，按结构分数推荐' }}</p>
+            <p>评分：{{ loginResult.suggestedTrace.score }}</p>
+          </div>
+
+          <div v-if="probeAutoFill?.applied" class="success-block">
+            <strong>接口信息已自动回填到生成配置</strong>
+            <p>任务：{{ probeAutoFill.taskTitle }}</p>
+            <p>请求方法：{{ probeAutoFill.requestMethod }}</p>
+            <p>请求地址：{{ probeAutoFill.requestUrl }}</p>
+            <p>响应字段提示：{{ probeAutoFill.responseFieldHints.length }} 个</p>
+            <p>后续：系统已经继续自动生成代码草稿，不需要再手动点一次。</p>
+          </div>
+
+          <div v-if="loginResult.logs.length" class="hint-block">
+            <h3>登录日志</h3>
+            <ul>
+              <li v-for="item in loginResult.logs" :key="item">{{ item }}</li>
+            </ul>
+          </div>
+
+        </div>
+      </SectionCard>
+
       <SectionCard
         eyebrow="Import"
         title="需求导入"
@@ -66,6 +183,10 @@
         description="可以在自动回填基础上微调字段、接口和写入位置。"
       >
         <form class="form-grid" @submit.prevent="submit">
+          <div v-if="probeAutoFill?.applied" class="success-block form-grid__full">
+            当前生成配置已使用最新探测结果自动回填，下面的请求方法、请求路径、响应字段提示都已经更新。
+          </div>
+
           <label>
             <span>平台</span>
             <select v-model="form.platformId">
@@ -248,7 +369,6 @@
         title="写入确认"
         description="先看 diff，再决定是否真正写入同级 frontend_monkey。"
       >
-        <div v-if="error" class="error-banner">{{ error }}</div>
         <div v-if="!writePreview" class="empty-state">还没有 diff 预览。先点一次“预览写入 diff”。</div>
         <div v-else class="result-stack">
           <div class="result-meta">
@@ -291,21 +411,32 @@ import { platformProfiles } from '@generator/platforms/profiles';
 const {
   appContext,
   form,
+  loginForm,
   loading,
   importing,
   previewingWrite,
   writing,
+  loggingIn,
+  autoGenerating,
   result,
   imported,
   selectedTask,
   writePreview,
   writeResult,
+  loginResult,
   error,
+  statusMessage,
+  statusTone,
+  activityLog,
+  probeAutoFill,
+  loginSteps,
   submit,
   importDocument,
   selectTask,
   previewDiff,
   applyWrite,
+  loginPlatform,
+  cancelLogin,
   updateOutputFields,
   updateResponseHints,
 } = useGenerator();

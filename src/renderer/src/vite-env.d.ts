@@ -5,6 +5,11 @@ import type {
   GenerationInput,
   GenerationResult,
   ImportResult,
+  PlatformAnalyzeGenerateInput,
+  PlatformAnalyzeGenerateResult,
+  PlatformLoginInput,
+  PlatformLoginProgress,
+  PlatformLoginResult,
   WritePlanApplyResult,
   WritePlanPreview,
 } from '@shared/types';
@@ -18,6 +23,10 @@ declare global {
       generateDraft(payload: GenerationInput): Promise<GenerationResult>;
       previewWritePlan(payload: GenerationInput): Promise<WritePlanPreview>;
       applyWritePlan(payload: GenerationInput): Promise<WritePlanApplyResult>;
+      loginPlatform(payload: PlatformLoginInput): Promise<PlatformLoginResult>;
+      analyzeAndGenerate(payload: PlatformAnalyzeGenerateInput): Promise<PlatformAnalyzeGenerateResult>;
+      cancelPlatformLogin(): Promise<boolean>;
+      onPlatformLoginProgress(callback: (progress: PlatformLoginProgress) => void): () => void;
     };
   }
 }

@@ -6,7 +6,7 @@ import {
   buildSpiderIndexSnippet,
   getExportName,
 } from './templates/spiderTemplate.js';
-import type { GenerationInput, GenerationResult, RequirementExtraction } from '../shared/types.js';
+import type { GenerationInput, GenerationResult, OptionBucket, RequirementExtraction } from '../shared/types.js';
 
 function extractHints(extraction: RequirementExtraction, input: GenerationInput): string[] {
   return [
@@ -24,17 +24,92 @@ function buildSpiderImportPath(featureName: string, fallbacks: string[], preset:
   return `./${exportName}`;
 }
 
+function inferBucketFromInput(input: GenerationInput): OptionBucket {
+  const source = [
+    input.featureName,
+    input.menuPath,
+    input.businessMeaning,
+    input.frequencyText,
+    input.dimensionText,
+    input.requestUrl,
+    input.generatorPreset,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (/私有|我的|结算|售电公司|用户侧|用电侧|发电侧/.test(source)) {
+    if (/年|年度/.test(source)) {
+      return 'privateYearlyDataOptions';
+    }
+    if (/月|月度/.test(source)) {
+      return 'privateMonthlyDataOptions';
+    }
+    if (/发电侧/.test(source)) {
+      return 'privateGenerationDailyDataOptions';
+    }
+    if (/用电侧|用户侧/.test(source)) {
+      return 'privateConsumptionDailyDataOptions';
+    }
+    return 'privateDailyDataOptions';
+  }
+  if (/实时|日内/.test(source)) {
+    return 'realTimeDataOptions';
+  }
+  if (/季|季度/.test(source)) {
+    return 'quarterlyDataOptions';
+  }
+  if (/年|年度/.test(source)) {
+    return 'yearlyDataOptions';
+  }
+  if (/月|月度/.test(source)) {
+    return 'monthlyDataOptions';
+  }
+  return 'dailyDataOptions';
+}
+
+function defaultDateRangeForBucket(bucket: OptionBucket): string {
+  switch (bucket) {
+    case 'realTimeDataOptions':
+      return '[-1, 0]';
+    case 'monthlyDataOptions':
+    case 'privateMonthlyDataOptions':
+      return '[-2, 1]';
+    case 'yearlyDataOptions':
+    case 'privateYearlyDataOptions':
+      return '[-1, 0]';
+    default:
+      return '[-7, 1]';
+  }
+}
+
+function resolveDateRangeHint(input: GenerationInput, bucket: OptionBucket): string {
+  if (!input.dateRangeHint?.trim()) {
+    return defaultDateRangeForBucket(bucket);
+  }
+  if (input.targetBucket !== bucket) {
+    return defaultDateRangeForBucket(bucket);
+  }
+  return input.dateRangeHint;
+}
+
 export function generateCrawlerDraft(input: GenerationInput, extraction: RequirementExtraction): GenerationResult {
+  const resolvedBucket = inferBucketFromInput(input);
+  const normalizedInput: GenerationInput = {
+    ...input,
+    targetBucket: resolvedBucket,
+    dateRangeHint: resolveDateRangeHint(input, resolvedBucket),
+  };
   const profile = getPlatformProfile(input.platformId);
-  const namingHints = [input.requestUrl ?? '', ...input.responseFieldHints];
+  const namingHints = [normalizedInput.requestUrl ?? '', ...normalizedInput.responseFieldHints];
   const artifacts = [
-    buildSpiderArtifact(input, profile),
-    ...buildSupportArtifacts(input, profile),
-    buildSpiderIndexSnippet(input, profile),
-    buildOptionIndexSnippet(input, profile),
+    buildSpiderArtifact(normalizedInput, profile),
+    ...buildSupportArtifacts(normalizedInput, profile),
+    buildSpiderIndexSnippet(normalizedInput, profile),
+    buildOptionIndexSnippet(normalizedInput, profile),
   ];
 
   return {
+    input: normalizedInput,
     profile,
     extraction,
     analysis: {
@@ -43,15 +118,15 @@ export function generateCrawlerDraft(input: GenerationInput, extraction: Require
         '模板优先贴近现有 spiderFunc 风格，但真实接口参数、字段映射仍需要按线上返回值核实。',
         '省份 index.ts 会按目标 bucket 自动插入注册项，若文档分类判断错误，可在界面改 bucket 后重新生成。',
       ],
-      extractedHints: extractHints(extraction, input),
+      extractedHints: extractHints(extraction, normalizedInput),
       warnings: extraction.warnings,
     },
     registration: {
-      exportName: getExportName(input.featureName, namingHints, input.generatorPreset),
-      displayName: input.featureName,
-      optionBucket: input.targetBucket,
-      dateRangeHint: input.dateRangeHint,
-      spiderImportPath: buildSpiderImportPath(input.featureName, namingHints, input.generatorPreset),
+      exportName: getExportName(normalizedInput.featureName, namingHints, normalizedInput.generatorPreset),
+      displayName: normalizedInput.featureName,
+      optionBucket: normalizedInput.targetBucket,
+      dateRangeHint: normalizedInput.dateRangeHint,
+      spiderImportPath: buildSpiderImportPath(normalizedInput.featureName, namingHints, normalizedInput.generatorPreset),
     },
     artifacts,
     nextSteps: [

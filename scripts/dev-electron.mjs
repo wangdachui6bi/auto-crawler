@@ -19,6 +19,7 @@ let viteProcess = null;
 let tscProcess = null;
 let rendererUrl = '';
 let rendererPort = 4174;
+let lastElectronBundleStamp = '';
 
 function log(scope, message) {
   console.log(`[${scope}] ${message}`);
@@ -111,6 +112,13 @@ function scheduleRestart() {
   }, 250);
 }
 
+function getElectronBundleStamp() {
+  const parts = [electronEntry, preloadEntry]
+    .filter((filePath) => fs.existsSync(filePath))
+    .map((filePath) => `${filePath}:${fs.statSync(filePath).mtimeMs}`);
+  return parts.join('|');
+}
+
 function watchElectronOutput() {
   const watchRoot = path.resolve(cwd, 'dist-electron');
   if (!fs.existsSync(watchRoot)) {
@@ -118,7 +126,7 @@ function watchElectronOutput() {
   }
 
   fs.watch(watchRoot, { recursive: true }, (_eventType, filename) => {
-    if (!filename || !filename.endsWith('.js')) {
+    if (!filename || (!filename.endsWith('.js') && !filename.endsWith('.cjs'))) {
       return;
     }
     if (filename.includes('/main/') || filename.includes('/preload/') || filename.startsWith('main/') || filename.startsWith('preload/')) {
@@ -147,7 +155,7 @@ rendererUrl = `http://127.0.0.1:${rendererPort}`;
 log('renderer', `selected port ${rendererPort}`);
 
 viteProcess = spawnProcess(viteBin, ['--host', '127.0.0.1', '--port', String(rendererPort), '--strictPort']);
-tscProcess = spawnProcess(tscBin, ['-p', 'tsconfig.node.json', '--watch', '--preserveWatchOutput']);
+tscProcess = spawnProcess(tscBin, ['-b', 'tsconfig.node.json', '--watch', '--preserveWatchOutput', '--force']);
 
 viteProcess.on('exit', (code) => {
   log('renderer', `vite exited with code ${code ?? 'null'}`);
@@ -161,10 +169,18 @@ tscProcess.on('exit', (code) => {
 
 const entryPoll = setInterval(() => {
   if (fs.existsSync(electronEntry) && fs.existsSync(preloadEntry)) {
+    const nextStamp = getElectronBundleStamp();
     electronReady = true;
-    clearInterval(entryPoll);
-    log('main', 'electron bundle ready');
-    maybeStartElectron();
+    if (!lastElectronBundleStamp) {
+      lastElectronBundleStamp = nextStamp;
+      log('main', 'electron bundle ready');
+      maybeStartElectron();
+      return;
+    }
+    if (nextStamp !== lastElectronBundleStamp) {
+      lastElectronBundleStamp = nextStamp;
+      scheduleRestart();
+    }
   }
 }, 300);
 

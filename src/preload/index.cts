@@ -4,6 +4,11 @@ import type {
   GenerationInput,
   GenerationResult,
   ImportResult,
+  PlatformAnalyzeGenerateInput,
+  PlatformAnalyzeGenerateResult,
+  PlatformLoginInput,
+  PlatformLoginProgress,
+  PlatformLoginResult,
   WritePlanApplyResult,
   WritePlanPreview,
 } from '../shared/types';
@@ -26,5 +31,19 @@ contextBridge.exposeInMainWorld('crawlerStudio', {
   },
   applyWritePlan(payload: GenerationInput): Promise<WritePlanApplyResult> {
     return ipcRenderer.invoke('write-plan:apply', payload);
+  },
+  loginPlatform(payload: PlatformLoginInput): Promise<PlatformLoginResult> {
+    return ipcRenderer.invoke('platform:login', payload);
+  },
+  analyzeAndGenerate(payload: PlatformAnalyzeGenerateInput): Promise<PlatformAnalyzeGenerateResult> {
+    return ipcRenderer.invoke('platform:analyze-generate', payload);
+  },
+  cancelPlatformLogin(): Promise<boolean> {
+    return ipcRenderer.invoke('platform:cancel');
+  },
+  onPlatformLoginProgress(callback: (progress: PlatformLoginProgress) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PlatformLoginProgress) => callback(payload);
+    ipcRenderer.on('platform:login-progress', listener);
+    return () => ipcRenderer.removeListener('platform:login-progress', listener);
   },
 });

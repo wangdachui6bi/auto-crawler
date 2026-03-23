@@ -80,6 +80,36 @@ textarea {
   background: rgba(255, 253, 248, 0.9);
 }
 
+.status-strip {
+  margin-top: 16px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 248, 0.92);
+}
+
+.status-strip strong {
+  flex: 0 0 auto;
+}
+
+.status-strip--working {
+  border-color: rgba(139, 90, 16, 0.24);
+  background: rgba(255, 244, 225, 0.92);
+}
+
+.status-strip--success {
+  border-color: rgba(47, 107, 69, 0.24);
+  background: rgba(232, 247, 236, 0.92);
+}
+
+.status-strip--error {
+  border-color: rgba(138, 47, 47, 0.2);
+  background: rgba(255, 239, 239, 0.92);
+}
+
 .app-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -245,6 +275,40 @@ textarea {
   gap: 10px;
 }
 
+.step-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.step-pill {
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 37, 28, 0.12);
+  background: rgba(255, 253, 248, 0.9);
+}
+
+.step-pill--pending {
+  color: var(--muted);
+}
+
+.step-pill--working {
+  border-color: rgba(139, 90, 16, 0.24);
+  background: rgba(255, 244, 225, 0.92);
+}
+
+.step-pill--done {
+  border-color: rgba(47, 107, 69, 0.24);
+  background: rgba(232, 247, 236, 0.92);
+  color: var(--success);
+}
+
+.step-pill--error {
+  border-color: rgba(138, 47, 47, 0.2);
+  background: rgba(255, 239, 239, 0.92);
+  color: var(--error);
+}
+
 .task-chip {
   padding: 10px 14px;
   border: 1px solid rgba(47, 37, 28, 0.14);
@@ -283,6 +347,10 @@ textarea {
   gap: 16px;
 }
 
+.result-stack--top-gap {
+  margin-top: 18px;
+}
+
 .hint-block h3,
 .artifact-card h3,
 .warning-block h3 {
@@ -295,9 +363,50 @@ textarea {
   padding-left: 18px;
 }
 
+.activity-log {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.activity-log__item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 250, 240, 0.75);
+}
+
+.activity-log__item--working {
+  border: 1px solid rgba(139, 90, 16, 0.18);
+}
+
+.activity-log__item--success {
+  border: 1px solid rgba(47, 107, 69, 0.18);
+}
+
+.activity-log__item--error {
+  border: 1px solid rgba(138, 47, 47, 0.18);
+}
+
+.activity-log__time {
+  min-width: 72px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .artifact-card__header p {
   margin: 6px 0 0;
   color: var(--muted);
+}
+
+.artifact-card__summary {
+  margin: 12px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
 }
 
 pre {

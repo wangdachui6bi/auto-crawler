@@ -8,8 +8,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4174",
     "dev:electron": "node scripts/dev-electron.mjs",
+    "login:platform": "node scripts/login_jspec_dashboard.js",
     "build:renderer": "vite build",
-    "build:electron": "tsc -p tsconfig.node.json",
+    "build:electron": "tsc -b tsconfig.node.json --force",
     "build": "yarn build:renderer && yarn build:electron",
     "typecheck": "vue-tsc --noEmit -p tsconfig.renderer.json && tsc -p tsconfig.node.json --noEmit"
   },
@@ -20,6 +21,7 @@
     "@types/node": "^22.14.1",
     "@vitejs/plugin-vue": "^5.2.3",
     "electron": "^35.0.0",
+    "playwright": "^1.53.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
     "vue-tsc": "^2.2.0"

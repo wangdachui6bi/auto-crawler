@@ -1,4 +1,4 @@
-import type { GenerationInput, GeneratedArtifact, PlatformProfile } from '../../shared/types.js';
+import type { GenerationInput, GeneratedArtifact, OptionBucket, PlatformProfile } from '../../shared/types.js';
 
 type PhzjxFieldSpec = {
   label: string;
@@ -250,6 +250,23 @@ function renderRowsSetter(): string {
       );
     });
   }`;
+}
+
+function renderPathHelpers(rowsPath?: string): string {
+  const normalizedRowsPath = rowsPath?.trim() ? rowsPath.trim() : '';
+  return `const RESPONSE_ROWS_PATH = '${escapeSingleQuotes(normalizedRowsPath)}';
+
+function getByPath(source: any, path: string) {
+  if (!path) {
+    return source;
+  }
+  return path.split('.').reduce((current: any, segment) => {
+    if (current == null) {
+      return undefined;
+    }
+    return current[segment];
+  }, source);
+}`;
 }
 
 function getPhzjxPreset(input: GenerationInput): PhzjxPresetSpec | undefined {
@@ -504,6 +521,8 @@ ${commentLines}
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import { sdGmRequest } from '../utils/request';
 
+${renderPathHelpers(input.responseRowsPath)}
+
 const FIELD_MAPPING = {
 ${mappingCode}
 };
@@ -544,7 +563,8 @@ class ${className} extends CsvTableBase {
         date: this.date,
       },
     }).then((res) => {
-      return res?.data?.data ?? [];
+      const rows = RESPONSE_ROWS_PATH ? getByPath(res, RESPONSE_ROWS_PATH) : res?.data?.data;
+      return Array.isArray(rows) ? rows : [];
     });
   }
 
@@ -557,7 +577,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return item[fieldKey] ?? '';
+          return getByPath(item, fieldKey) ?? '';
         })
       );
     });
@@ -598,6 +618,8 @@ ${commentLines}
       content: `import { log_info } from '@/utils/common';
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import request from '@/utils/request';
+
+${renderPathHelpers(input.responseRowsPath)}
 
 const FIELD_MAPPING = {
 ${mappingCode}
@@ -642,7 +664,8 @@ class ${className} extends CsvTableBase {
         page: 1,
       },
     }).then((res: any) => {
-      return res?.data?.list ?? [];
+      const rows = RESPONSE_ROWS_PATH ? getByPath(res, RESPONSE_ROWS_PATH) : res?.data?.list;
+      return Array.isArray(rows) ? rows : [];
     });
   }
 
@@ -655,7 +678,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return item[fieldKey] ?? '';
+          return getByPath(item, fieldKey) ?? '';
         })
       );
     });
@@ -690,11 +713,13 @@ ${commentLines}
   }
 
   return {
-    functionName,
-    className,
-    content: `import { log_info } from '@/utils/common';
+      functionName,
+      className,
+      content: `import { log_info } from '@/utils/common';
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import { InfoNode } from '@/utils/base';
+
+${renderPathHelpers(input.responseRowsPath)}
 
 const FIELD_MAPPING = {
 ${mappingCode}
@@ -745,7 +770,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return item[fieldKey] ?? '';
+          return getByPath(item, fieldKey) ?? '';
         })
       );
     });
@@ -815,12 +840,31 @@ export function buildSpiderIndexSnippet(input: GenerationInput, profile: Platfor
 export function buildOptionIndexSnippet(input: GenerationInput, profile: PlatformProfile) {
   const preset = profile.id === 'PHZJX' ? getPhzjxPreset(input) : undefined;
   const functionName = preset ? preset.exportName : toIdentifier(input.featureName, [input.requestUrl ?? '', ...input.responseFieldHints]);
+  const lines = [
+    '{',
+    `  name: '${escapeSingleQuotes(input.featureName)}',`,
+    `  value: spiderFunc.${functionName},`,
+  ];
+  if (shouldIncludeDateRange(input.targetBucket)) {
+    lines.push(`  dateRange: ${input.dateRangeHint},`);
+  }
+  lines.push('}');
   return {
     kind: 'optionIndex' as const,
     path: profile.optionIndexPath,
     description: `建议在 ${input.targetBucket} 中增加菜单注册项`,
-    content: `{\n  name: '${escapeSingleQuotes(input.featureName)}',\n  value: spiderFunc.${functionName},\n  dateRange: ${input.dateRangeHint},\n}\n`,
+    content: `${lines.join('\n')}\n`,
   };
+}
+
+function shouldIncludeDateRange(bucket: OptionBucket): boolean {
+  return [
+    'dailyDataOptions',
+    'realTimeDataOptions',
+    'privateDailyDataOptions',
+    'privateGenerationDailyDataOptions',
+    'privateConsumptionDailyDataOptions',
+  ].includes(bucket);
 }
 
 export function getExportName(featureName: string, fallbacks: string[] = [], preset?: GenerationInput['generatorPreset']): string {

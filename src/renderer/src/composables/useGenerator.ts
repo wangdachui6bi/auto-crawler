@@ -1,9 +1,12 @@
-import { onMounted, reactive, ref } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import type {
   AppContext,
   GenerationInput,
   GenerationResult,
   ImportResult,
+  PlatformLoginInput,
+  PlatformLoginProgress,
+  PlatformLoginResult,
   PlatformId,
   RequirementTask,
   WritePlanApplyResult,
@@ -12,7 +15,7 @@ import type {
 
 const initialForm: GenerationInput = {
   docPath: '',
-  platformId: 'PHBSD',
+  platformId: 'PHZJX',
   selectedTaskId: undefined,
   templateKind: 'csv',
   featureName: '',
@@ -24,11 +27,42 @@ const initialForm: GenerationInput = {
   outputFields: [],
   requestMethod: 'POST',
   requestUrl: '',
+  responseRowsPath: '',
   responseFieldHints: [],
   targetBucket: 'dailyDataOptions',
   dateRangeHint: '[-7, 1]',
   notes: [],
   generatorPreset: 'generic',
+};
+
+const LOGIN_FORM_STORAGE_KEY = 'crawler-studio.login-form';
+const platformLoginDefaults: Record<PlatformId, Pick<PlatformLoginInput, 'marketId' | 'platformUrl'>> = {
+  PHDJS: { marketId: 'PHDJS', platformUrl: 'https://www.jspec.com.cn' },
+  PHBSD: { marketId: 'PHBSD', platformUrl: 'https://pmos.sd.sgcc.com.cn' },
+  PHZJX: { marketId: 'PHZJX', platformUrl: 'https://pmos.jx.sgcc.com.cn' },
+};
+
+type StatusTone = 'idle' | 'working' | 'success' | 'error';
+
+type UiLogItem = {
+  id: number;
+  tone: Exclude<StatusTone, 'idle'>;
+  text: string;
+  at: string;
+};
+
+type StepItem = {
+  key: Exclude<PlatformLoginProgress['step'], 'log' | 'error'>;
+  label: string;
+  status: 'pending' | 'working' | 'done' | 'error';
+};
+
+type ProbeAutoFillSummary = {
+  applied: boolean;
+  taskTitle: string;
+  requestMethod: string;
+  requestUrl: string;
+  responseFieldHints: string[];
 };
 
 function applySuggestedInput(form: GenerationInput, imported: ImportResult) {
@@ -44,11 +78,34 @@ function applySuggestedInput(form: GenerationInput, imported: ImportResult) {
   form.outputFields = imported.suggestedInput.outputFields ?? form.outputFields;
   form.requestMethod = imported.suggestedInput.requestMethod ?? form.requestMethod;
   form.requestUrl = imported.suggestedInput.requestUrl ?? form.requestUrl;
+  form.responseRowsPath = imported.suggestedInput.responseRowsPath ?? form.responseRowsPath;
   form.responseFieldHints = imported.suggestedInput.responseFieldHints ?? form.responseFieldHints;
   form.targetBucket = imported.suggestedInput.targetBucket ?? form.targetBucket;
   form.dateRangeHint = imported.suggestedInput.dateRangeHint ?? form.dateRangeHint;
   form.notes = imported.suggestedInput.notes ?? form.notes;
   form.generatorPreset = imported.suggestedInput.generatorPreset ?? form.generatorPreset;
+}
+
+function syncFormWithGeneratedInput(form: GenerationInput, nextInput: GenerationInput) {
+  form.docPath = nextInput.docPath;
+  form.platformId = nextInput.platformId;
+  form.selectedTaskId = nextInput.selectedTaskId;
+  form.templateKind = nextInput.templateKind;
+  form.featureName = nextInput.featureName;
+  form.menuPath = nextInput.menuPath;
+  form.businessMeaning = nextInput.businessMeaning;
+  form.frequencyText = nextInput.frequencyText;
+  form.dimensionText = nextInput.dimensionText;
+  form.requirementText = nextInput.requirementText;
+  form.outputFields = [...nextInput.outputFields];
+  form.requestMethod = nextInput.requestMethod;
+  form.requestUrl = nextInput.requestUrl;
+  form.responseRowsPath = nextInput.responseRowsPath;
+  form.responseFieldHints = [...nextInput.responseFieldHints];
+  form.targetBucket = nextInput.targetBucket;
+  form.dateRangeHint = nextInput.dateRangeHint;
+  form.notes = [...nextInput.notes];
+  form.generatorPreset = nextInput.generatorPreset;
 }
 
 function applyTaskToForm(form: GenerationInput, task: RequirementTask) {
@@ -62,6 +119,7 @@ function applyTaskToForm(form: GenerationInput, task: RequirementTask) {
   form.outputFields = task.outputFields;
   form.requestMethod = task.requestMethod ?? 'POST';
   form.requestUrl = task.requestUrl ?? '';
+  form.responseRowsPath = '';
   form.responseFieldHints = task.responseFieldHints;
   form.targetBucket = task.recommendedBucket;
   form.dateRangeHint = task.dateRangeHint;
@@ -84,6 +142,7 @@ function toPayload(form: GenerationInput): GenerationInput {
     outputFields: [...form.outputFields],
     requestMethod: form.requestMethod,
     requestUrl: form.requestUrl,
+    responseRowsPath: form.responseRowsPath,
     responseFieldHints: [...form.responseFieldHints],
     targetBucket: form.targetBucket,
     dateRangeHint: form.dateRangeHint,
@@ -94,25 +153,137 @@ function toPayload(form: GenerationInput): GenerationInput {
 
 export function useGenerator() {
   const form = reactive<GenerationInput>({ ...initialForm });
+  const loginForm = reactive<PlatformLoginInput>({
+    platformUrl: 'https://pmos.jx.sgcc.com.cn',
+    marketId: 'PHZJX',
+    username: 'jxdh01183',
+    luminUser: 'lumin_wk',
+    luminPass: 'lumin@2025',
+    menuPath: '',
+  });
   const loading = ref(false);
   const importing = ref(false);
   const previewingWrite = ref(false);
   const writing = ref(false);
+  const loggingIn = ref(false);
+  const autoGenerating = ref(false);
   const result = ref<GenerationResult | null>(null);
   const imported = ref<ImportResult | null>(null);
   const selectedTask = ref<RequirementTask | null>(null);
   const writePreview = ref<WritePlanPreview | null>(null);
   const writeResult = ref<WritePlanApplyResult | null>(null);
+  const loginResult = ref<PlatformLoginResult | null>(null);
   const appContext = ref<AppContext | null>(null);
   const error = ref('');
+  const statusMessage = ref('等待操作');
+  const statusTone = ref<StatusTone>('idle');
+  const activityLog = ref<UiLogItem[]>([]);
+  const probeAutoFill = ref<ProbeAutoFillSummary | null>(null);
+  const loginSteps = ref<StepItem[]>([
+    { key: 'auth', label: '登录 Lumin', status: 'pending' },
+    { key: 'account', label: '匹配平台账号', status: 'pending' },
+    { key: 'platform', label: '建立平台会话', status: 'pending' },
+    { key: 'menu', label: '点击菜单路径', status: 'pending' },
+    { key: 'analyze', label: '分析接口与字段', status: 'pending' },
+    { key: 'done', label: '输出推荐结果', status: 'pending' },
+  ]);
+  let removePlatformProgressListener: (() => void) | null = null;
+
+  function pushLog(tone: Exclude<StatusTone, 'idle'>, text: string) {
+    const safeText = text.length > 180 ? `${text.slice(0, 180)}...` : text;
+    activityLog.value = [
+      {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        tone,
+        text: safeText,
+        at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      },
+      ...activityLog.value,
+    ].slice(0, 16);
+  }
+
+  function startStatus(text: string) {
+    statusTone.value = 'working';
+    statusMessage.value = text;
+    pushLog('working', text);
+  }
+
+  function finishStatus(text: string) {
+    statusTone.value = 'success';
+    statusMessage.value = text;
+    pushLog('success', text);
+  }
+
+  function failStatus(text: string) {
+    statusTone.value = 'error';
+    statusMessage.value = text;
+    pushLog('error', text);
+  }
 
   onMounted(async () => {
     appContext.value = await window.crawlerStudio.getContext();
+    const raw = window.localStorage.getItem(LOGIN_FORM_STORAGE_KEY);
+    if (raw) {
+      try {
+        Object.assign(loginForm, JSON.parse(raw));
+      } catch {
+        window.localStorage.removeItem(LOGIN_FORM_STORAGE_KEY);
+      }
+    }
+    removePlatformProgressListener = window.crawlerStudio.onPlatformLoginProgress((progress) => {
+      if (progress.step === 'log') {
+        pushLog('working', progress.message);
+        return;
+      }
+      if (progress.step === 'error') {
+        loginSteps.value = loginSteps.value.map((item) =>
+          item.status === 'working' ? { ...item, status: 'error' } : item,
+        );
+        failStatus(progress.message);
+        return;
+      }
+      loginSteps.value = loginSteps.value.map((item) => {
+        if (item.key === progress.step) {
+          return { ...item, status: progress.step === 'done' ? 'done' : 'working' };
+        }
+        if (item.status === 'working' && item.key !== progress.step) {
+          return { ...item, status: 'done' };
+        }
+        return item;
+      });
+      startStatus(progress.message);
+    });
   });
+
+  onBeforeUnmount(() => {
+    removePlatformProgressListener?.();
+  });
+
+  watch(
+    loginForm,
+    (value) => {
+      window.localStorage.setItem(LOGIN_FORM_STORAGE_KEY, JSON.stringify(value));
+    },
+    { deep: true },
+  );
+
+  watch(
+    () => form.platformId,
+    (platformId) => {
+      const defaults = platformLoginDefaults[platformId];
+      if (!defaults) {
+        return;
+      }
+      loginForm.marketId = defaults.marketId;
+      loginForm.platformUrl = defaults.platformUrl;
+    },
+    { immediate: true },
+  );
 
   async function importDocument(filePath?: string | null) {
     importing.value = true;
     error.value = '';
+    startStatus('正在导入需求文档...');
     try {
       const selectedPath = filePath ?? (await window.crawlerStudio.pickRequirementFile());
       if (!selectedPath) {
@@ -128,12 +299,16 @@ export function useGenerator() {
       selectedTask.value = nextSelectedTask;
       if (nextSelectedTask) {
         applyTaskToForm(form, nextSelectedTask);
+        loginForm.menuPath = nextSelectedTask.menuPath;
       }
       result.value = null;
       writePreview.value = null;
       writeResult.value = null;
+      probeAutoFill.value = null;
+      finishStatus(nextSelectedTask ? `文档导入完成，已定位到任务「${nextSelectedTask.title}」` : '文档导入完成');
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '导入文档失败';
+      failStatus(error.value);
     } finally {
       importing.value = false;
     }
@@ -146,20 +321,27 @@ export function useGenerator() {
     }
     selectedTask.value = task;
     applyTaskToForm(form, task);
+    loginForm.menuPath = task.menuPath;
     result.value = null;
     writePreview.value = null;
     writeResult.value = null;
+    probeAutoFill.value = null;
+    finishStatus(`已切换到任务「${task.title}」`);
   }
 
   async function submit() {
     loading.value = true;
     error.value = '';
+    startStatus(`正在生成「${form.featureName || '未命名任务'}」代码草稿...`);
     try {
       result.value = await window.crawlerStudio.generateDraft(toPayload(form));
+      syncFormWithGeneratedInput(form, result.value.input);
       writePreview.value = null;
       writeResult.value = null;
+      finishStatus('代码草稿已生成');
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '生成失败';
+      failStatus(error.value);
     } finally {
       loading.value = false;
     }
@@ -168,10 +350,13 @@ export function useGenerator() {
   async function previewDiff() {
     previewingWrite.value = true;
     error.value = '';
+    startStatus('正在计算写入 diff...');
     try {
       writePreview.value = await window.crawlerStudio.previewWritePlan(toPayload(form));
+      finishStatus(`diff 预览完成，共 ${writePreview.value.diffs.length} 处变更`);
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '预览 diff 失败';
+      failStatus(error.value);
     } finally {
       previewingWrite.value = false;
     }
@@ -180,12 +365,83 @@ export function useGenerator() {
   async function applyWrite() {
     writing.value = true;
     error.value = '';
+    startStatus('正在写入 frontend_monkey...');
     try {
       writeResult.value = await window.crawlerStudio.applyWritePlan(toPayload(form));
+      finishStatus(`写入完成，共写入 ${writeResult.value.writtenFiles.length} 个文件`);
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '写入 frontend_monkey 失败';
+      failStatus(error.value);
     } finally {
       writing.value = false;
+    }
+  }
+
+  async function loginPlatform() {
+    loggingIn.value = true;
+    error.value = '';
+    loginSteps.value = loginSteps.value.map((item) => ({ ...item, status: 'pending' }));
+    probeAutoFill.value = null;
+    startStatus('正在登录平台并探测接口...');
+    try {
+      const combined = await window.crawlerStudio.analyzeAndGenerate({
+        login: {
+          platformUrl: loginForm.platformUrl,
+          marketId: loginForm.marketId,
+          username: loginForm.username,
+          luminUser: loginForm.luminUser,
+          luminPass: loginForm.luminPass,
+          menuPath: loginForm.menuPath,
+          featureName: form.featureName,
+          outputFields: [...form.outputFields],
+        },
+        generation: toPayload(form),
+      });
+      loginResult.value = combined.login;
+      result.value = combined.generation;
+      syncFormWithGeneratedInput(form, combined.generation.input);
+      const suggestedTrace = loginResult.value.suggestedTrace;
+      if (loginResult.value.dashboardOk && suggestedTrace) {
+        probeAutoFill.value = {
+          applied: true,
+          taskTitle: selectedTask.value?.title || form.featureName || loginForm.menuPath || '当前任务',
+          requestMethod: combined.generation.input.requestMethod ?? suggestedTrace.method,
+          requestUrl: combined.generation.input.requestUrl ?? suggestedTrace.url,
+          responseFieldHints: [...form.responseFieldHints],
+        };
+      }
+      loginSteps.value = loginSteps.value.map((item) =>
+        item.key === 'done'
+          ? { ...item, status: 'done' }
+          : item.status === 'working'
+            ? { ...item, status: 'done' }
+            : item,
+      );
+      writePreview.value = null;
+      writeResult.value = null;
+      finishStatus('已完成菜单接口分析、接口回填和代码草稿生成');
+    } catch (caughtError) {
+      error.value = caughtError instanceof Error ? caughtError.message : '平台登录失败';
+      failStatus(error.value);
+      loginSteps.value = loginSteps.value.map((item) =>
+        item.status === 'working' ? { ...item, status: 'error' } : item,
+      );
+    } finally {
+      loggingIn.value = false;
+    }
+  }
+
+  async function cancelLogin() {
+    if (!loggingIn.value) {
+      return;
+    }
+    try {
+      const cancelled = await window.crawlerStudio.cancelPlatformLogin();
+      if (cancelled) {
+        pushLog('error', '用户已取消分析');
+      }
+    } catch {
+      // best-effort cancel
     }
   }
 
@@ -210,22 +466,33 @@ export function useGenerator() {
   return {
     appContext,
     form,
+    loginForm,
     loading,
     importing,
     previewingWrite,
     writing,
+    loggingIn,
+    autoGenerating,
     result,
     imported,
     selectedTask,
     writePreview,
     writeResult,
+    loginResult,
     error,
+    statusMessage,
+    statusTone,
+    activityLog,
+    probeAutoFill,
+    loginSteps,
     submit,
     setPlatform,
     importDocument,
     selectTask,
     previewDiff,
     applyWrite,
+    loginPlatform,
+    cancelLogin,
     updateOutputFields,
     updateResponseHints,
   };

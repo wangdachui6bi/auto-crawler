@@ -172,7 +172,11 @@ function inferTaskRequestUrl(title: string): string | undefined {
 
 function buildTaskMenuPath(title: string): string {
   const normalized = normalizeTaskTitle(title);
-  return normalized.replace('-', ' / ');
+  return normalized
+    .split('-')
+    .map((item) => normalizeWhitespace(item))
+    .filter(Boolean)
+    .join(' / ');
 }
 
 function getLastMenuLeaf(title: string): string {
