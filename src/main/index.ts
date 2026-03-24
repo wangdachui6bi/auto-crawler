@@ -316,7 +316,7 @@ app.whenReady().then(() => {
       const sendProgress = (progress: PlatformLoginProgress) => {
         event.sender.send('platform:login-progress', progress);
       };
-      sendProgress({ step: 'auth', message: '正在校验 Lumin 账号并申请登录', at: new Date().toISOString() });
+      sendProgress({ step: 'auth', message: '正在准备平台会话...', at: new Date().toISOString() });
       return await runPlatformLogin(payload, sendProgress);
     } catch (error) {
       console.error('[Crawler Studio][platform:login]', error);
@@ -329,7 +329,7 @@ app.whenReady().then(() => {
       const sendProgress = (progress: PlatformLoginProgress) => {
         event.sender.send('platform:login-progress', progress);
       };
-      sendProgress({ step: 'auth', message: '正在校验 Lumin 账号并申请登录', at: new Date().toISOString() });
+      sendProgress({ step: 'auth', message: '正在准备平台会话...', at: new Date().toISOString() });
       const login = await runPlatformLogin(payload.login, sendProgress);
       const responseRowsPath = inferResponseRowsPath(login.suggestedTrace?.responseFieldPaths ?? []);
       const responseFieldHints = login.suggestedTrace?.responseFieldPaths?.length

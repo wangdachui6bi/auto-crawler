@@ -226,6 +226,8 @@ export interface PlatformLoginResult {
   suggestedTrace: PlatformRequestTrace | null;
   logs: string[];
   rawOutput: string;
+  sessionExpired?: boolean;
+  cookies?: unknown;
 }
 
 export interface PlatformLoginProgress {

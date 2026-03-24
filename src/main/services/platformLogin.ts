@@ -11,6 +11,21 @@ const PROCESS_TIMEOUT_MS = 100_000;
 
 let activeChild: ChildProcess | null = null;
 
+type CookieCacheEntry = {
+  cookiesJson: string;
+  cachedAt: number;
+};
+
+const cookieCache = new Map<string, CookieCacheEntry>();
+
+function getCacheKey(input: PlatformLoginInput): string {
+  return `${input.marketId}:${input.username}`;
+}
+
+export function clearCookieCache(): void {
+  cookieCache.clear();
+}
+
 export function cancelPlatformLogin(): boolean {
   if (!activeChild || activeChild.killed) {
     return false;
@@ -30,17 +45,6 @@ function parseJsonLine(stdout: string) {
     throw new Error('登录脚本没有输出 JSON 结果。');
   }
   return JSON.parse(match[1]) as PlatformLoginResult;
-}
-
-function summarizeRawOutput(rawOutput: string) {
-  const withoutJson = rawOutput
-    .split(/\r?\n/)
-    .filter((line) => !line.startsWith('[json]'))
-    .join('\n');
-  if (withoutJson.length <= 6000) {
-    return withoutJson;
-  }
-  return `${withoutJson.slice(0, 2500)}\n...\n${withoutJson.slice(-2500)}`;
 }
 
 function normalizeProgressLogLine(line: string): string | null {
@@ -82,6 +86,7 @@ function compactLoginResult(result: PlatformLoginResult): PlatformLoginResult {
     logs: result.logs.slice(-6),
     rawOutput: '',
     screenshotPath: undefined,
+    cookies: undefined,
   };
 }
 
@@ -96,9 +101,10 @@ async function writeRunLog(rawOutput: string) {
   return { logFilePath, latestPath };
 }
 
-export async function runPlatformLogin(
+async function spawnLoginScript(
   input: PlatformLoginInput,
   onProgress?: (progress: PlatformLoginProgress) => void,
+  cachedCookiesJson?: string,
 ): Promise<PlatformLoginResult> {
   const scriptPath = path.resolve(__dirname, '../../../scripts/login_jspec_dashboard.js');
   const args = [
@@ -124,6 +130,9 @@ export async function runPlatformLogin(
   }
   if (input.outputFields?.length) {
     args.push('--output-fields', input.outputFields.join('\n'));
+  }
+  if (cachedCookiesJson) {
+    args.push('--cookies-json', cachedCookiesJson);
   }
 
   const stdoutChunks: string[] = [];
@@ -234,10 +243,42 @@ export async function runPlatformLogin(
   parsed.rawOutput = combined;
   const { latestPath } = await writeRunLog(combined);
   parsed.logFilePath = latestPath;
+  return parsed;
+}
+
+export async function runPlatformLogin(
+  input: PlatformLoginInput,
+  onProgress?: (progress: PlatformLoginProgress) => void,
+): Promise<PlatformLoginResult> {
+  const cacheKey = getCacheKey(input);
+  const cached = cookieCache.get(cacheKey);
+
+  let fullResult = await spawnLoginScript(input, onProgress, cached?.cookiesJson);
+
+  if (fullResult.sessionExpired && cached) {
+    cookieCache.delete(cacheKey);
+    onProgress?.({
+      step: 'log',
+      message: '会话已过期（401），正在重新登录...',
+      at: new Date().toISOString(),
+    });
+    fullResult = await spawnLoginScript(input, onProgress);
+  }
+
+  if (fullResult.cookies != null && !fullResult.sessionExpired) {
+    cookieCache.set(cacheKey, {
+      cookiesJson: JSON.stringify(fullResult.cookies),
+      cachedAt: Date.now(),
+    });
+  }
+
   onProgress?.({
     step: 'done',
-    message: `接口结果已回传并写入日志，可直接生成代码草稿`,
+    message: cached && !fullResult.sessionExpired
+      ? '接口结果已回传（复用会话），可直接生成代码草稿'
+      : '接口结果已回传并写入日志，可直接生成代码草稿',
     at: new Date().toISOString(),
   });
-  return compactLoginResult(parsed);
+
+  return compactLoginResult(fullResult);
 }

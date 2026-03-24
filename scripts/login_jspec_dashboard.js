@@ -859,6 +859,7 @@ async function openDashboardAndCapture({
   const logs = [];
   const traceMaps = new WeakMap();
   const tracedPages = new WeakSet();
+  let sessionExpired = false;
 
   function registerTraceListeners(targetPage) {
     if (tracedPages.has(targetPage)) {
@@ -895,6 +896,9 @@ async function openDashboardAndCapture({
       item.status = response.status();
       item.finishedAt = new Date().toISOString();
       item.contentType = response.headers()["content-type"] ?? "";
+      if (response.status() === 401) {
+        sessionExpired = true;
+      }
       if (!["xhr", "fetch"].includes(item.resourceType)) {
         return;
       }
@@ -908,6 +912,18 @@ async function openDashboardAndCapture({
         if (bodyText === null) {
           item.failureText = "response.text() timed out after 5s";
           return;
+        }
+        if (bodyText && !sessionExpired) {
+          try {
+            const bodyJson = JSON.parse(bodyText);
+            if (
+              bodyJson?.status === 401 ||
+              bodyJson?.data?.status === 401 ||
+              bodyJson?.code === 401
+            ) {
+              sessionExpired = true;
+            }
+          } catch {}
         }
         const parsed = parseResponseBody(bodyText, item.contentType);
         item.responseBodySnippet = parsed.responseBodySnippet;
@@ -957,11 +973,15 @@ async function openDashboardAndCapture({
       scoreTrace(trace, outputFields, featureName, menuPath, lastClickedAt),
     );
     scoredTraces.sort((left, right) => right.score - left.score);
+    if (sessionExpired) {
+      logs.push("检测到 401 会话过期");
+    }
     return {
       finalUrl: activePage.url(),
       traces: scoredTraces,
       logs,
       menuNavigation,
+      sessionExpired,
     };
   } finally {
     await browser.close();
@@ -977,6 +997,8 @@ function buildResult({
   menuNavigation,
   traces,
   logs,
+  sessionExpired = false,
+  cookies = null,
 }) {
   const usefulTraces = selectUsefulTraces(traces);
   const suggestedTrace =
@@ -985,7 +1007,7 @@ function buildResult({
     finalUrl.includes("#/dashboard") ||
     finalUrl.includes(INFORMATION_DISCLOSURE_ROUTE);
   return {
-    success: tokenOk && pageOk,
+    success: tokenOk && pageOk && !sessionExpired,
     tokenOk,
     dashboardOk: pageOk,
     selectedAccount,
@@ -998,6 +1020,8 @@ function buildResult({
     suggestedTrace: suggestedTrace ? compactTrace(suggestedTrace) : null,
     logs: logs.slice(-8),
     rawOutput: "",
+    sessionExpired,
+    cookies,
   };
 }
 
@@ -1010,24 +1034,38 @@ async function main() {
   const username = requireArg(args, "username");
   const menuPath = args["menu-path"] || "";
   const featureName = args["feature-name"] || "";
+  const cookiesJson = args["cookies-json"] || "";
   const outputFields = (args["output-fields"] || "")
     .split(/\n|,|，|、/)
     .map((item) => item.trim())
     .filter(Boolean);
 
-  const { token } = await loginLumin({ luminUser, luminPass });
-  console.log(`[token-ok] ${luminUser}`);
+  let cookies;
+  let selectedAccount = username;
+  let selectedAccountName = username;
 
-  const { account } = await resolveAccount({ token, marketId, username });
-  console.log(
-    `[selected-account] ${marketId}/${account.account} (${account.accountName})`,
-  );
+  if (cookiesJson) {
+    cookies = JSON.parse(cookiesJson);
+    console.log("[progress] auth|复用已缓存的登录会话");
+    console.log("[progress] account|使用缓存账号 " + username);
+    console.log("[progress] platform|跳过平台登录，使用缓存 cookie");
+  } else {
+    const { token } = await loginLumin({ luminUser, luminPass });
+    console.log(`[token-ok] ${luminUser}`);
 
-  const cookies = await loginTradePlatform({
-    marketId,
-    username: account.account,
-    proxyUrl: `http://${account.proxyAccount}:${account.proxyPwd}@${account.proxyIp}:${account.proxyPort}`,
-  });
+    const { account } = await resolveAccount({ token, marketId, username });
+    console.log(
+      `[selected-account] ${marketId}/${account.account} (${account.accountName})`,
+    );
+    selectedAccount = account.account;
+    selectedAccountName = account.accountName;
+
+    cookies = await loginTradePlatform({
+      marketId,
+      username: account.account,
+      proxyUrl: `http://${account.proxyAccount}:${account.proxyPwd}@${account.proxyIp}:${account.proxyPort}`,
+    });
+  }
 
   const browserResult = await openDashboardAndCapture({
     platformUrl,
@@ -1040,13 +1078,15 @@ async function main() {
 
   const result = buildResult({
     tokenOk: true,
-    selectedAccount: account.account,
-    selectedAccountName: account.accountName,
+    selectedAccount,
+    selectedAccountName,
     finalUrl: browserResult.finalUrl,
     menuPath,
     menuNavigation: browserResult.menuNavigation,
     traces: browserResult.traces,
     logs: browserResult.logs,
+    sessionExpired: browserResult.sessionExpired,
+    cookies,
   });
 
   if (args.json === "true") {

@@ -369,21 +369,11 @@ function renderRowsSetter(): string {
   }`;
 }
 
-function renderPathHelpers(rowsPath?: string): string {
-  const normalizedRowsPath = rowsPath?.trim() ? rowsPath.trim() : '';
-  return `const RESPONSE_ROWS_PATH = '${escapeSingleQuotes(normalizedRowsPath)}';
-
-function getByPath(source: any, path: string) {
+function toOptionalChain(base: string, path: string): string {
   if (!path) {
-    return source;
+    return base;
   }
-  return path.split('.').reduce((current: any, segment) => {
-    if (current == null) {
-      return undefined;
-    }
-    return current[segment];
-  }, source);
-}`;
+  return `${base}?.${path.split('.').join('?.')}`;
 }
 
 function getPhzjxPreset(input: GenerationInput): PhzjxPresetSpec | undefined {
@@ -638,8 +628,6 @@ ${commentLines}
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import { sdGmRequest } from '../utils/request';
 
-${renderPathHelpers(input.responseRowsPath)}
-
 const FIELD_MAPPING = {
 ${mappingCode}
 };
@@ -670,7 +658,7 @@ class ${className} extends CsvTableBase {
   }
 
   async getOriginData() {
-    return await sdGmRequest({
+    const res = await sdGmRequest({
       url: '${requestUrl}',
       method: '${requestMethod}',
       headers: {
@@ -679,10 +667,9 @@ class ${className} extends CsvTableBase {
       data: {
         date: this.date,
       },
-    }).then((res) => {
-      const rows = RESPONSE_ROWS_PATH ? getByPath(res, RESPONSE_ROWS_PATH) : res?.data?.data;
-      return Array.isArray(rows) ? rows : [];
     });
+    const rows = ${toOptionalChain('res', input.responseRowsPath?.trim() || 'data.data')};
+    return Array.isArray(rows) ? rows : [];
   }
 
   handleData(data: Record<string, any>[]) {
@@ -694,7 +681,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return getByPath(item, fieldKey) ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });
@@ -736,8 +723,6 @@ ${commentLines}
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import request from '@/utils/request';
 
-${renderPathHelpers(input.responseRowsPath)}
-
 const FIELD_MAPPING = {
 ${mappingCode}
 };
@@ -768,7 +753,7 @@ class ${className} extends CsvTableBase {
   }
 
   async getOriginData() {
-    return await request({
+    const res: any = await request({
       url: '${requestUrl}',
       method: '${requestMethod}',
       headers: {
@@ -780,10 +765,9 @@ class ${className} extends CsvTableBase {
         size: 9999,
         page: 1,
       },
-    }).then((res: any) => {
-      const rows = RESPONSE_ROWS_PATH ? getByPath(res, RESPONSE_ROWS_PATH) : res?.data?.list;
-      return Array.isArray(rows) ? rows : [];
     });
+    const rows = ${toOptionalChain('res', input.responseRowsPath?.trim() || 'data.list')};
+    return Array.isArray(rows) ? rows : [];
   }
 
   handleData(data: Record<string, any>[]) {
@@ -795,7 +779,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return getByPath(item, fieldKey) ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });
@@ -835,8 +819,6 @@ ${commentLines}
       content: `import { log_info } from '@/utils/common';
 import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
 import { InfoNode } from '@/utils/base';
-
-${renderPathHelpers(input.responseRowsPath)}
 
 const FIELD_MAPPING = {
 ${mappingCode}
@@ -887,7 +869,7 @@ class ${className} extends CsvTableBase {
             return this.date;
           }
           const fieldKey = FIELD_MAPPING[columnName as keyof typeof FIELD_MAPPING];
-          return getByPath(item, fieldKey) ?? '';
+          return item[fieldKey] ?? '';
         })
       );
     });
