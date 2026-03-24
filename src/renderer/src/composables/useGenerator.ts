@@ -1,9 +1,12 @@
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { getPlatformWorkspaceConfig } from '@shared/platformWorkspace';
 import type {
   AppContext,
   GenerationInput,
   GenerationResult,
   ImportResult,
+  LuminMarketDirectory,
+  LuminProxyAccount,
   PlatformLoginInput,
   PlatformLoginProgress,
   PlatformLoginResult,
@@ -36,10 +39,9 @@ const initialForm: GenerationInput = {
 };
 
 const LOGIN_FORM_STORAGE_KEY = 'crawler-studio.login-form';
-const platformLoginDefaults: Record<PlatformId, Pick<PlatformLoginInput, 'marketId' | 'platformUrl'>> = {
-  PHDJS: { marketId: 'PHDJS', platformUrl: 'https://www.jspec.com.cn' },
-  PHBSD: { marketId: 'PHBSD', platformUrl: 'https://pmos.sd.sgcc.com.cn' },
-  PHZJX: { marketId: 'PHZJX', platformUrl: 'https://pmos.jx.sgcc.com.cn' },
+const accountTypeMap: Record<number, string> = {
+  0: '用电侧',
+  1: '发电侧',
 };
 
 type StatusTone = 'idle' | 'working' | 'success' | 'error';
@@ -64,6 +66,42 @@ type ProbeAutoFillSummary = {
   requestUrl: string;
   responseFieldHints: string[];
 };
+
+type MarketOption = {
+  label: string;
+  value: string;
+  accountCount: number;
+  marketUrl: string;
+  marketHost: string;
+};
+
+type UsernameOption = {
+  label: string;
+  value: string;
+  accountName: string;
+};
+
+function getAccountKey(market: LuminMarketDirectory, account: LuminProxyAccount) {
+  if (market.marketId === 'PSGCC' && account.sourceMarketId) {
+    return `${account.sourceMarketId}_${account.account}`;
+  }
+  return account.account;
+}
+
+function getPlatformUrlFromMarket(market?: LuminMarketDirectory | null) {
+  if (!market) {
+    return '';
+  }
+  const host = market.marketUrl || market.marketHost;
+  if (!host) {
+    return '';
+  }
+  return host.startsWith('http') ? host : `https://${host}`;
+}
+
+function matchesPlatform(platformId: PlatformId, marketId: string) {
+  return getPlatformWorkspaceConfig(platformId).marketAliases.includes(marketId);
+}
 
 function applySuggestedInput(form: GenerationInput, imported: ImportResult) {
   form.docPath = imported.suggestedInput.docPath ?? form.docPath;
@@ -167,6 +205,7 @@ export function useGenerator() {
   const writing = ref(false);
   const loggingIn = ref(false);
   const autoGenerating = ref(false);
+  const loadingMarkets = ref(false);
   const result = ref<GenerationResult | null>(null);
   const imported = ref<ImportResult | null>(null);
   const selectedTask = ref<RequirementTask | null>(null);
@@ -174,6 +213,10 @@ export function useGenerator() {
   const writeResult = ref<WritePlanApplyResult | null>(null);
   const loginResult = ref<PlatformLoginResult | null>(null);
   const appContext = ref<AppContext | null>(null);
+  const marketDirectory = ref<LuminMarketDirectory[]>([]);
+  const marketDirectoryLoadedAt = ref('');
+  const marketDirectoryError = ref('');
+  const taskQuery = ref('');
   const error = ref('');
   const statusMessage = ref('等待操作');
   const statusTone = ref<StatusTone>('idle');
@@ -185,9 +228,86 @@ export function useGenerator() {
     { key: 'platform', label: '建立平台会话', status: 'pending' },
     { key: 'menu', label: '点击菜单路径', status: 'pending' },
     { key: 'analyze', label: '分析接口与字段', status: 'pending' },
-    { key: 'done', label: '输出推荐结果', status: 'pending' },
+    { key: 'done', label: '生成代码', status: 'pending' },
   ]);
   let removePlatformProgressListener: (() => void) | null = null;
+
+  const availableMarkets = computed<MarketOption[]>(() =>
+    marketDirectory.value
+      .filter((market) => matchesPlatform(form.platformId, market.marketId))
+      .map((market) => ({
+        label: market.marketName,
+        value: market.marketId,
+        accountCount: market.accountProxyList.filter((item) => item.loginEnabled !== false).length,
+        marketUrl: market.marketUrl,
+        marketHost: market.marketHost,
+      })),
+  );
+
+  const selectedMarketData = computed(() =>
+    marketDirectory.value.find((market) => market.marketId === loginForm.marketId) ?? null,
+  );
+
+  const availableUsernames = computed<UsernameOption[]>(() => {
+    const market = selectedMarketData.value;
+    if (!market) {
+      return [];
+    }
+    const uniqueAccounts = new Map<string, UsernameOption>();
+    for (const account of market.accountProxyList) {
+      const key = getAccountKey(market, account);
+      if (!key || uniqueAccounts.has(key) || account.loginEnabled === false) {
+        continue;
+      }
+      const accountTypeLabel =
+        account.accountType != null && accountTypeMap[account.accountType]
+          ? `（${accountTypeMap[account.accountType]}）`
+          : '';
+      uniqueAccounts.set(key, {
+        label: `${account.accountName}${accountTypeLabel}`,
+        value: key,
+        accountName: account.accountName,
+      });
+    }
+    return [...uniqueAccounts.values()];
+  });
+
+  const selectedUsernameLabel = computed(
+    () => availableUsernames.value.find((item) => item.value === loginForm.username)?.label ?? '',
+  );
+
+  const filteredTasks = computed(() => {
+    const tasks = imported.value?.extraction.tasks ?? [];
+    const query = taskQuery.value.trim().toLowerCase();
+    if (!query) {
+      return tasks;
+    }
+    return tasks.filter((task) =>
+      [task.title, task.featureName, task.menuPath, task.frequencyText, task.recommendedBucket]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(query)),
+    );
+  });
+
+  const currentTaskPosition = computed(() => {
+    if (!selectedTask.value) {
+      return 0;
+    }
+    const index = filteredTasks.value.findIndex((item) => item.id === selectedTask.value?.id);
+    return index >= 0 ? index + 1 : 0;
+  });
+
+  const taskSummary = computed(() => {
+    const total = imported.value?.extraction.tasks.length ?? 0;
+    const visible = filteredTasks.value.length;
+    if (!total) {
+      return '还没有导入任务';
+    }
+    if (!taskQuery.value.trim()) {
+      return `共 ${total} 个任务`;
+    }
+    return `共 ${total} 个任务，当前筛到 ${visible} 个`;
+  });
 
   function pushLog(tone: Exclude<StatusTone, 'idle'>, text: string) {
     const safeText = text.length > 180 ? `${text.slice(0, 180)}...` : text;
@@ -199,7 +319,7 @@ export function useGenerator() {
         at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       },
       ...activityLog.value,
-    ].slice(0, 16);
+    ].slice(0, 24);
   }
 
   function startStatus(text: string) {
@@ -220,6 +340,26 @@ export function useGenerator() {
     pushLog('error', text);
   }
 
+  function syncMarketSelectionForPlatform() {
+    const workspaceConfig = getPlatformWorkspaceConfig(form.platformId);
+    const markets = availableMarkets.value;
+    if (markets.length > 0) {
+      const keepCurrent = markets.find((market) => market.value === loginForm.marketId);
+      const nextMarket = keepCurrent ?? markets[0];
+      loginForm.marketId = nextMarket.value;
+      loginForm.platformUrl = getPlatformUrlFromMarket(
+        marketDirectory.value.find((market) => market.marketId === nextMarket.value) ?? null,
+      ) || workspaceConfig.defaultPlatformUrl;
+      if (!availableUsernames.value.find((item) => item.value === loginForm.username)) {
+        loginForm.username = availableUsernames.value[0]?.value ?? '';
+      }
+      return;
+    }
+    loginForm.marketId = workspaceConfig.defaultMarketId;
+    loginForm.platformUrl = workspaceConfig.defaultPlatformUrl;
+    loginForm.username = '';
+  }
+
   onMounted(async () => {
     appContext.value = await window.crawlerStudio.getContext();
     const raw = window.localStorage.getItem(LOGIN_FORM_STORAGE_KEY);
@@ -230,6 +370,7 @@ export function useGenerator() {
         window.localStorage.removeItem(LOGIN_FORM_STORAGE_KEY);
       }
     }
+
     removePlatformProgressListener = window.crawlerStudio.onPlatformLoginProgress((progress) => {
       if (progress.step === 'log') {
         pushLog('working', progress.message);
@@ -253,6 +394,10 @@ export function useGenerator() {
       });
       startStatus(progress.message);
     });
+
+    if (loginForm.luminUser && loginForm.luminPass) {
+      await loadMarketDirectory(false);
+    }
   });
 
   onBeforeUnmount(() => {
@@ -269,16 +414,45 @@ export function useGenerator() {
 
   watch(
     () => form.platformId,
-    (platformId) => {
-      const defaults = platformLoginDefaults[platformId];
-      if (!defaults) {
-        return;
-      }
-      loginForm.marketId = defaults.marketId;
-      loginForm.platformUrl = defaults.platformUrl;
+    () => {
+      syncMarketSelectionForPlatform();
     },
     { immediate: true },
   );
+
+  async function loadMarketDirectory(showStatus = true) {
+    if (!loginForm.luminUser || !loginForm.luminPass) {
+      marketDirectoryError.value = '请先填写 Lumin 账号和密码';
+      return;
+    }
+    loadingMarkets.value = true;
+    marketDirectoryError.value = '';
+    if (showStatus) {
+      startStatus('正在加载可用交易市场与账号...');
+    }
+    try {
+      const directory = await window.crawlerStudio.getLuminDirectory({
+        luminUser: loginForm.luminUser,
+        luminPass: loginForm.luminPass,
+      });
+      marketDirectory.value = directory.markets;
+      marketDirectoryLoadedAt.value = directory.fetchedAt;
+      syncMarketSelectionForPlatform();
+      finishStatus(`市场目录已同步，共 ${directory.markets.length} 个交易市场`);
+    } catch (caughtError) {
+      marketDirectoryError.value = caughtError instanceof Error ? caughtError.message : '加载市场目录失败';
+      failStatus(marketDirectoryError.value);
+    } finally {
+      loadingMarkets.value = false;
+    }
+  }
+
+  function handleMarketChange(marketId: string) {
+    loginForm.marketId = marketId;
+    const market = marketDirectory.value.find((item) => item.marketId === marketId) ?? null;
+    loginForm.platformUrl = getPlatformUrlFromMarket(market) || loginForm.platformUrl;
+    loginForm.username = availableUsernames.value[0]?.value ?? '';
+  }
 
   async function importDocument(filePath?: string | null) {
     importing.value = true;
@@ -305,6 +479,7 @@ export function useGenerator() {
       writePreview.value = null;
       writeResult.value = null;
       probeAutoFill.value = null;
+      taskQuery.value = '';
       finishStatus(nextSelectedTask ? `文档导入完成，已定位到任务「${nextSelectedTask.title}」` : '文档导入完成');
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '导入文档失败';
@@ -473,6 +648,18 @@ export function useGenerator() {
     writing,
     loggingIn,
     autoGenerating,
+    loadingMarkets,
+    marketDirectory,
+    marketDirectoryLoadedAt,
+    marketDirectoryError,
+    availableMarkets,
+    availableUsernames,
+    selectedMarketData,
+    selectedUsernameLabel,
+    taskQuery,
+    filteredTasks,
+    currentTaskPosition,
+    taskSummary,
     result,
     imported,
     selectedTask,
@@ -493,6 +680,8 @@ export function useGenerator() {
     applyWrite,
     loginPlatform,
     cancelLogin,
+    loadMarketDirectory,
+    handleMarketChange,
     updateOutputFields,
     updateResponseHints,
   };

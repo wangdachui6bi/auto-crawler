@@ -5,6 +5,8 @@ import type {
   GenerationInput,
   GenerationResult,
   ImportResult,
+  LuminDirectoryInput,
+  LuminDirectoryResult,
   PlatformAnalyzeGenerateInput,
   PlatformAnalyzeGenerateResult,
   PlatformLoginInput,
@@ -20,6 +22,7 @@ declare global {
       getContext(): Promise<AppContext>;
       pickRequirementFile(): Promise<string | null>;
       importRequirement(filePath: string): Promise<ImportResult>;
+      getLuminDirectory(payload: LuminDirectoryInput): Promise<LuminDirectoryResult>;
       generateDraft(payload: GenerationInput): Promise<GenerationResult>;
       previewWritePlan(payload: GenerationInput): Promise<WritePlanPreview>;
       applyWritePlan(payload: GenerationInput): Promise<WritePlanApplyResult>;

@@ -4,6 +4,8 @@ import type {
   GenerationInput,
   GenerationResult,
   ImportResult,
+  LuminDirectoryInput,
+  LuminDirectoryResult,
   PlatformAnalyzeGenerateInput,
   PlatformAnalyzeGenerateResult,
   PlatformLoginInput,
@@ -22,6 +24,9 @@ contextBridge.exposeInMainWorld('crawlerStudio', {
   },
   importRequirement(filePath: string): Promise<ImportResult> {
     return ipcRenderer.invoke('requirement:import', filePath);
+  },
+  getLuminDirectory(payload: LuminDirectoryInput): Promise<LuminDirectoryResult> {
+    return ipcRenderer.invoke('lumin:directory', payload);
   },
   generateDraft(payload: GenerationInput): Promise<GenerationResult> {
     return ipcRenderer.invoke('generator:run', payload);

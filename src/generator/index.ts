@@ -100,7 +100,7 @@ export function generateCrawlerDraft(input: GenerationInput, extraction: Require
     dateRangeHint: resolveDateRangeHint(input, resolvedBucket),
   };
   const profile = getPlatformProfile(input.platformId);
-  const namingHints = [normalizedInput.requestUrl ?? '', ...normalizedInput.responseFieldHints];
+  const namingHints = [normalizedInput.menuPath ?? '', normalizedInput.requestUrl ?? '', ...normalizedInput.responseFieldHints];
   const artifacts = [
     buildSpiderArtifact(normalizedInput, profile),
     ...buildSupportArtifacts(normalizedInput, profile),

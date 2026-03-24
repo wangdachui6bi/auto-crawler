@@ -166,6 +166,36 @@ export interface PlatformLoginInput {
   outputFields?: string[];
 }
 
+export interface LuminDirectoryInput {
+  luminUser: string;
+  luminPass: string;
+}
+
+export interface LuminProxyAccount {
+  account: string;
+  accountName: string;
+  accountType?: number;
+  loginEnabled?: boolean;
+  sourceMarketId?: string;
+  proxyIp?: string;
+  proxyPort?: string | number;
+  proxyAccount?: string;
+  proxyPwd?: string;
+}
+
+export interface LuminMarketDirectory {
+  marketId: string;
+  marketName: string;
+  marketUrl: string;
+  marketHost: string;
+  accountProxyList: LuminProxyAccount[];
+}
+
+export interface LuminDirectoryResult {
+  markets: LuminMarketDirectory[];
+  fetchedAt: string;
+}
+
 export interface PlatformRequestTrace {
   url: string;
   method: string;

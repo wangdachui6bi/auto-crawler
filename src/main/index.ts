@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import { generateCrawlerDraft } from '../generator/index.js';
 import { importRequirementDocument } from './services/documentParser.js';
+import { fetchLuminDirectory } from './services/luminDirectory.js';
 import { cancelPlatformLogin, runPlatformLogin } from './services/platformLogin.js';
 import { applyWritePlan, previewWritePlan, resolveAppContext } from './services/writePlan.js';
 import type {
   GenerationInput,
+  LuminDirectoryInput,
   PlatformAnalyzeGenerateInput,
   PlatformLoginInput,
   PlatformLoginProgress,
@@ -282,6 +284,10 @@ app.whenReady().then(() => {
 
   handleIpc('requirement:import', async (filePath: string) => {
     return importRequirementDocument(filePath);
+  });
+
+  handleIpc('lumin:directory', async (payload: LuminDirectoryInput) => {
+    return fetchLuminDirectory(payload);
   });
 
   handleIpc('generator:run', async (payload: GenerationInput) => {

@@ -95,8 +95,14 @@ const SCRIPT_TIMEOUT_MS = 90_000;
 async function waitForNetworkSettle(page, maxWaitMs = 8_000, quietMs = 1_500) {
   let inflight = 0;
   let lastActivity = Date.now();
-  const onRequest = () => { inflight += 1; lastActivity = Date.now(); };
-  const onDone = () => { inflight = Math.max(0, inflight - 1); lastActivity = Date.now(); };
+  const onRequest = () => {
+    inflight += 1;
+    lastActivity = Date.now();
+  };
+  const onDone = () => {
+    inflight = Math.max(0, inflight - 1);
+    lastActivity = Date.now();
+  };
   page.on("request", onRequest);
   page.on("response", onDone);
   page.on("requestfailed", onDone);
@@ -176,8 +182,12 @@ async function resolveAccount({ token, marketId, username }) {
     throw new Error(`未找到市场配置: ${marketId}`);
   }
 
+  const normalizedUsername =
+    marketId === "PSGCC" && username.includes("_")
+      ? username.split("_").slice(1).join("_")
+      : username;
   const account = market.accountProxyList?.find(
-    (item) => item.account === username,
+    (item) => item.account === username || item.account === normalizedUsername,
   );
   if (!account) {
     throw new Error(`未找到用户名: ${username}`);
@@ -894,11 +904,7 @@ async function openDashboardAndCapture({
         return;
       }
       try {
-        const bodyText = await withTimeout(
-          response.text(),
-          5_000,
-          null,
-        );
+        const bodyText = await withTimeout(response.text(), 5_000, null);
         if (bodyText === null) {
           item.failureText = "response.text() timed out after 5s";
           return;
@@ -1049,7 +1055,9 @@ async function main() {
 }
 
 const scriptTimer = setTimeout(() => {
-  console.error(`[progress] error|脚本超时（${SCRIPT_TIMEOUT_MS / 1000}s），强制退出`);
+  console.error(
+    `[progress] error|脚本超时（${SCRIPT_TIMEOUT_MS / 1000}s），强制退出`,
+  );
   process.exit(2);
 }, SCRIPT_TIMEOUT_MS);
 scriptTimer.unref();

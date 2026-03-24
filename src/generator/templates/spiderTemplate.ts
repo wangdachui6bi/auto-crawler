@@ -181,6 +181,113 @@ function toCamelCase(tokens: string[]): string {
     .join('');
 }
 
+const CHINESE_SEMANTIC_RULES: Array<[RegExp, string[]]> = [
+  [/系统负荷预测\s*日/g, ['daily', 'system', 'load', 'forecast']],
+  [/月度省内关键输电断面可用容量/g, ['monthly', 'provincial', 'key', 'flowgate', 'available', 'capacity']],
+  [/重要线路实际停运情况/g, ['important', 'way', 'stop', 'condition']],
+  [/实际停运情况/g, ['actual', 'outage', 'situation']],
+  [/重要通道实际输电情况/g, ['actual', 'transmission', 'situation', 'important', 'channels']],
+  [/重要线路/g, ['important', 'line']],
+  [/系统负荷预测/g, ['system', 'load', 'forecast']],
+  [/发电总出力预测/g, ['generation', 'total', 'output', 'forecast']],
+  [/发电总出力/g, ['generation', 'total', 'output']],
+  [/实际输电情况/g, ['actual', 'transmission', 'situation']],
+  [/输电情况/g, ['transmission', 'situation']],
+  [/可用容量/g, ['available', 'capacity']],
+  [/结算明细/g, ['settlement', 'detail']],
+  [/结算汇总/g, ['settlement', 'summary']],
+  [/结算结果/g, ['settlement', 'result']],
+  [/出清结果/g, ['clearing', 'result']],
+  [/出清信息/g, ['clearing', 'info']],
+  [/检修计划执行情况/g, ['maintenance', 'plan', 'execution']],
+  [/检修计划/g, ['maintenance', 'plan']],
+  [/投产退役计划/g, ['equipment', 'plan']],
+  [/信息披露报告/g, ['information', 'disclosure', 'report']],
+  [/交易公告/g, ['trade', 'announcement']],
+  [/交易日历/g, ['trade', 'calendar']],
+  [/市场出清结果/g, ['market', 'clearing', 'result']],
+  [/市场出清/g, ['market', 'clearing']],
+  [/市场信息/g, ['market', 'info']],
+  [/重要通道/g, ['important', 'channel']],
+  [/重要线路与变压器/g, ['important', 'line', 'transformer']],
+  [/输电断面/g, ['transmission', 'section']],
+  [/联络线/g, ['interconnection', 'line']],
+  [/电网运行/g, ['grid', 'operation']],
+  [/电网负荷/g, ['grid', 'load']],
+  [/系统负荷/g, ['system', 'load']],
+  [/新能源/g, ['renewable', 'energy']],
+  [/水电含抽蓄/g, ['hydropower', 'and', 'reservoir']],
+  [/辅助服务/g, ['ancillary', 'service']],
+  [/市场主体/g, ['market', 'participant']],
+  [/电网代理购电/g, ['grid', 'agent', 'power', 'purchase']],
+  [/用电侧/g, ['electricity', 'side']],
+  [/发电侧/g, ['generation', 'side']],
+  [/省内/g, ['in', 'province']],
+  [/省间/g, ['inter', 'provincial']],
+  [/日前/g, ['day', 'ahead']],
+  [/日内/g, ['intra', 'day']],
+  [/实时/g, ['real', 'time']],
+  [/日度/g, ['daily']],
+  [/周度/g, ['weekly']],
+  [/月度/g, ['monthly']],
+  [/季度/g, ['quarterly']],
+  [/年度/g, ['yearly']],
+  [/(^|\s)日(?=$|\s)/g, ['daily']],
+  [/(^|\s)月(?=$|\s)/g, ['monthly']],
+  [/时段/g, ['period']],
+  [/时刻/g, ['time']],
+  [/节点/g, ['node']],
+  [/断面/g, ['section']],
+  [/通道/g, ['channel']],
+  [/线路/g, ['line']],
+  [/约束/g, ['constraint']],
+  [/负荷/g, ['load']],
+  [/出力/g, ['output']],
+  [/电量/g, ['electricity']],
+  [/电价|均价/g, ['price']],
+  [/电费|费用/g, ['fee']],
+  [/容量/g, ['capacity']],
+  [/计划/g, ['plan']],
+  [/执行/g, ['execution']],
+  [/预测/g, ['forecast']],
+  [/实际/g, ['actual']],
+  [/查询/g, ['query']],
+  [/情况/g, ['situation']],
+  [/信息/g, ['info']],
+  [/报告/g, ['report']],
+  [/结果/g, ['result']],
+  [/汇总/g, ['summary']],
+  [/明细/g, ['detail']],
+  [/披露/g, ['disclosure']],
+];
+
+function dedupeTokens(tokens: string[]): string[] {
+  const seen = new Set<string>();
+  return tokens.filter((token) => {
+    if (!token || seen.has(token)) {
+      return false;
+    }
+    seen.add(token);
+    return true;
+  });
+}
+
+function extractChineseSemanticTokens(value: string): string[] {
+  let remaining = value.replace(/[()（）【】[\]{}]/g, ' ').replace(/[_/\\-]+/g, ' ');
+  const tokens: string[] = [];
+
+  for (const [pattern, mappedTokens] of CHINESE_SEMANTIC_RULES) {
+    remaining = remaining.replace(pattern, (matched) => {
+      if (matched.trim()) {
+        tokens.push(...mappedTokens);
+      }
+      return ' ';
+    });
+  }
+
+  return dedupeTokens(tokens);
+}
+
 function extractFallbackTokens(fallbacks: string[]): string[] {
   for (const fallback of fallbacks) {
     const urlSegment = fallback.split('/').filter(Boolean).pop();
@@ -207,6 +314,16 @@ function toIdentifier(value: string, fallbacks: string[] = []): string {
 
   if (cleaned.length > 0) {
     return toCamelCase(cleaned);
+  }
+
+  const semanticTokens = extractChineseSemanticTokens(value);
+  if (semanticTokens.length > 0) {
+    return toCamelCase(semanticTokens);
+  }
+
+  const semanticFallbackTokens = extractChineseSemanticTokens(fallbacks.join(' '));
+  if (semanticFallbackTokens.length > 0) {
+    return toCamelCase(semanticFallbackTokens);
   }
 
   const fallbackTokens = extractFallbackTokens(fallbacks);
@@ -455,7 +572,7 @@ ${notes}
 }
 
 function buildGenericSpiderBody(input: GenerationInput, profile: PlatformProfile): { functionName: string; className: string; content: string } {
-  const namingHints = [input.requestUrl ?? '', ...input.responseFieldHints];
+  const namingHints = [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints];
   const functionName = toIdentifier(input.featureName, namingHints);
   const className = toClassName(input.featureName, namingHints);
   const title = buildTitle(input);
@@ -828,7 +945,9 @@ export function buildSupportArtifacts(input: GenerationInput, profile: PlatformP
 
 export function buildSpiderIndexSnippet(input: GenerationInput, profile: PlatformProfile) {
   const preset = profile.id === 'PHZJX' ? getPhzjxPreset(input) : undefined;
-  const functionName = preset ? preset.exportName : toIdentifier(input.featureName, [input.requestUrl ?? '', ...input.responseFieldHints]);
+  const functionName = preset
+    ? preset.exportName
+    : toIdentifier(input.featureName, [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints]);
   return {
     kind: 'spiderIndex' as const,
     path: profile.spiderIndexPath,
@@ -839,7 +958,9 @@ export function buildSpiderIndexSnippet(input: GenerationInput, profile: Platfor
 
 export function buildOptionIndexSnippet(input: GenerationInput, profile: PlatformProfile) {
   const preset = profile.id === 'PHZJX' ? getPhzjxPreset(input) : undefined;
-  const functionName = preset ? preset.exportName : toIdentifier(input.featureName, [input.requestUrl ?? '', ...input.responseFieldHints]);
+  const functionName = preset
+    ? preset.exportName
+    : toIdentifier(input.featureName, [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints]);
   const lines = [
     '{',
     `  name: '${escapeSingleQuotes(input.featureName)}',`,
