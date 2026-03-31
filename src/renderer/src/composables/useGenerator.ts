@@ -67,6 +67,17 @@ type ProbeAutoFillSummary = {
   responseFieldHints: string[];
 };
 
+type BatchTaskResult = {
+  status: 'success' | 'error';
+  generation?: GenerationResult;
+  error?: string;
+};
+
+type PlatformOption = {
+  label: string;
+  value: string;
+};
+
 type MarketOption = {
   label: string;
   value: string;
@@ -230,6 +241,11 @@ export function useGenerator() {
     { key: 'analyze', label: '分析接口与字段', status: 'pending' },
     { key: 'done', label: '生成代码', status: 'pending' },
   ]);
+  const checkedTaskIds = ref<Set<string>>(new Set());
+  const batchRunning = ref(false);
+  let batchCancelled = false;
+  const batchProgress = reactive({ total: 0, completed: 0, failed: 0, currentIndex: 0, currentTaskName: '' });
+  const batchResults = ref<Record<string, BatchTaskResult>>({});
   let removePlatformProgressListener: (() => void) | null = null;
 
   const availableMarkets = computed<MarketOption[]>(() =>
@@ -243,6 +259,18 @@ export function useGenerator() {
         marketHost: market.marketHost,
       })),
   );
+
+  const platformOptions = computed<PlatformOption[]>(() =>
+    marketDirectory.value.map((market) => ({
+      value: market.marketId,
+      label: `${market.marketId} / ${market.marketName}`,
+    })),
+  );
+
+  const activePlatformName = computed(() => {
+    const market = marketDirectory.value.find((m) => m.marketId === form.platformId);
+    return market?.marketName ?? (form.platformId || '未选择');
+  });
 
   const selectedMarketData = computed(() =>
     marketDirectory.value.find((market) => market.marketId === loginForm.marketId) ?? null,
@@ -307,6 +335,13 @@ export function useGenerator() {
       return `共 ${total} 个任务`;
     }
     return `共 ${total} 个任务，当前筛到 ${visible} 个`;
+  });
+
+  const checkedTaskCount = computed(() => checkedTaskIds.value.size);
+
+  const isAllTasksChecked = computed(() => {
+    const tasks = filteredTasks.value;
+    return tasks.length > 0 && tasks.every((t) => checkedTaskIds.value.has(t.id));
   });
 
   function pushLog(tone: Exclude<StatusTone, 'idle'>, text: string) {
@@ -620,6 +655,121 @@ export function useGenerator() {
     }
   }
 
+  function toggleTaskCheck(taskId: string) {
+    const next = new Set(checkedTaskIds.value);
+    if (next.has(taskId)) {
+      next.delete(taskId);
+    } else {
+      next.add(taskId);
+    }
+    checkedTaskIds.value = next;
+  }
+
+  function toggleAllTasks() {
+    if (isAllTasksChecked.value) {
+      checkedTaskIds.value = new Set();
+    } else {
+      checkedTaskIds.value = new Set(filteredTasks.value.map((t) => t.id));
+    }
+  }
+
+  async function runBatch() {
+    const allTasks = imported.value?.extraction.tasks ?? [];
+    const tasks = allTasks.filter((t) => checkedTaskIds.value.has(t.id));
+    if (!tasks.length) {
+      return;
+    }
+
+    batchRunning.value = true;
+    batchCancelled = false;
+    batchProgress.total = tasks.length;
+    batchProgress.completed = 0;
+    batchProgress.failed = 0;
+    batchProgress.currentIndex = 0;
+    batchProgress.currentTaskName = '';
+    batchResults.value = {};
+
+    for (let i = 0; i < tasks.length; i++) {
+      if (batchCancelled) {
+        break;
+      }
+
+      const task = tasks[i];
+      batchProgress.currentIndex = i + 1;
+      batchProgress.currentTaskName = task.featureName;
+
+      selectedTask.value = task;
+      applyTaskToForm(form, task);
+      loginForm.menuPath = task.menuPath;
+
+      loginSteps.value = loginSteps.value.map((s) => ({ ...s, status: 'pending' as const }));
+      loggingIn.value = true;
+      startStatus(`[${i + 1}/${tasks.length}] 正在分析「${task.featureName}」...`);
+
+      try {
+        const combined = await window.crawlerStudio.analyzeAndGenerate({
+          login: {
+            platformUrl: loginForm.platformUrl,
+            marketId: loginForm.marketId,
+            username: loginForm.username,
+            luminUser: loginForm.luminUser,
+            luminPass: loginForm.luminPass,
+            menuPath: loginForm.menuPath,
+            featureName: form.featureName,
+            outputFields: [...form.outputFields],
+          },
+          generation: toPayload(form),
+        });
+
+        loginResult.value = combined.login;
+        result.value = combined.generation;
+        syncFormWithGeneratedInput(form, combined.generation.input);
+
+        batchResults.value = { ...batchResults.value, [task.id]: { status: 'success', generation: combined.generation } };
+        batchProgress.completed++;
+
+        loginSteps.value = loginSteps.value.map((s) =>
+          s.key === 'done'
+            ? { ...s, status: 'done' as const }
+            : s.status === 'working'
+              ? { ...s, status: 'done' as const }
+              : s,
+        );
+        pushLog('success', `[${i + 1}/${tasks.length}]「${task.featureName}」完成`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        batchResults.value = { ...batchResults.value, [task.id]: { status: 'error', error: msg } };
+        batchProgress.failed++;
+        loginSteps.value = loginSteps.value.map((s) =>
+          s.status === 'working' ? { ...s, status: 'error' as const } : s,
+        );
+        pushLog('error', `[${i + 1}/${tasks.length}]「${task.featureName}」失败`);
+      } finally {
+        loggingIn.value = false;
+      }
+    }
+
+    batchRunning.value = false;
+    const parts = [`批量完成: ${batchProgress.completed} 成功`];
+    if (batchProgress.failed) {
+      parts.push(`${batchProgress.failed} 失败`);
+    }
+    if (batchCancelled) {
+      parts.push('(已取消)');
+    }
+    finishStatus(parts.join(', '));
+  }
+
+  async function cancelBatch() {
+    batchCancelled = true;
+    try {
+      await window.crawlerStudio.cancelPlatformLogin();
+    } catch {
+      // best-effort
+    }
+    pushLog('error', '用户已取消批量执行');
+  }
+
   function setPlatform(platformId: PlatformId) {
     form.platformId = platformId;
   }
@@ -652,6 +802,8 @@ export function useGenerator() {
     marketDirectory,
     marketDirectoryLoadedAt,
     marketDirectoryError,
+    platformOptions,
+    activePlatformName,
     availableMarkets,
     availableUsernames,
     selectedMarketData,
@@ -672,10 +824,20 @@ export function useGenerator() {
     activityLog,
     probeAutoFill,
     loginSteps,
+    checkedTaskIds,
+    checkedTaskCount,
+    isAllTasksChecked,
+    batchRunning,
+    batchProgress,
+    batchResults,
     submit,
     setPlatform,
     importDocument,
     selectTask,
+    toggleTaskCheck,
+    toggleAllTasks,
+    runBatch,
+    cancelBatch,
     previewDiff,
     applyWrite,
     loginPlatform,

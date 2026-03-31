@@ -579,6 +579,119 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+/* ───── Batch bar ───── */
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.batch-bar__check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.batch-bar__check input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.batch-bar__count {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.batch-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.batch-bar__actions .primary-button,
+.batch-bar__actions .secondary-button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.batch-bar__progress {
+  width: 60px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.batch-bar__fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 300ms ease;
+}
+
+.batch-bar__status {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* ───── Task checkbox & badge ───── */
+
+.task-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.task-badge {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.task-badge--success {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.task-badge--error {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.task-item--running {
+  border-color: rgba(139, 93, 23, 0.2);
+  background: var(--warning-bg);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
 /* ───── Workspace panels (editor / output split) ───── */
 
 .workspace-panel {

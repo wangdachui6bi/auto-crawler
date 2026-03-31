@@ -9,7 +9,7 @@
       <div class="topbar-strip">
         <div class="topbar-pill">
           <span>平台</span>
-          <strong>{{ activeProfile?.name ?? '未选择' }}</strong>
+          <strong>{{ activePlatformName }}</strong>
         </div>
         <div class="topbar-pill">
           <span>任务</span>
@@ -35,9 +35,14 @@
           <label class="field">
             <span>所属平台</span>
             <select v-model="form.platformId">
-              <option value="PHDJS">PHDJS / 江苏</option>
-              <option value="PHBSD">PHBSD / 山东</option>
-              <option value="PHZJX">PHZJX / 江西</option>
+              <template v-if="platformOptions.length">
+                <option v-for="opt in platformOptions" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}
+                </option>
+              </template>
+              <option v-else :value="form.platformId">
+                {{ form.platformId || '请先同步市场' }}
+              </option>
             </select>
           </label>
 
@@ -69,6 +74,32 @@
               <strong v-if="currentTaskPosition && filteredTasks.length" class="counter">{{ currentTaskPosition }}/{{ filteredTasks.length }}</strong>
             </div>
             <input v-model="taskQuery" class="task-search" placeholder="搜索任务..." />
+
+            <div v-if="filteredTasks.length" class="batch-bar">
+              <label class="batch-bar__check">
+                <input type="checkbox" :checked="isAllTasksChecked" @change="toggleAllTasks" />
+                <span>全选</span>
+              </label>
+              <span v-if="checkedTaskCount" class="batch-bar__count">已选 {{ checkedTaskCount }}</span>
+              <div class="batch-bar__actions">
+                <template v-if="batchRunning">
+                  <div class="batch-bar__progress">
+                    <div class="batch-bar__fill" :style="{ width: `${((batchProgress.completed + batchProgress.failed) / batchProgress.total) * 100}%` }"></div>
+                  </div>
+                  <span class="batch-bar__status">{{ batchProgress.currentIndex }}/{{ batchProgress.total }}</span>
+                  <button class="secondary-button" type="button" @click="cancelBatch">取消</button>
+                </template>
+                <button
+                  v-else-if="checkedTaskCount"
+                  class="primary-button"
+                  type="button"
+                  :disabled="!loginForm.username"
+                  @click="runBatch"
+                >
+                  批量执行 ({{ checkedTaskCount }})
+                </button>
+              </div>
+            </div>
           </div>
 
           <div class="task-scroll">
@@ -76,12 +107,23 @@
               v-for="(task, index) in filteredTasks"
               :key="task.id"
               class="task-item"
-              :class="{ 'task-item--active': selectedTask?.id === task.id }"
+              :class="{
+                'task-item--active': selectedTask?.id === task.id,
+                'task-item--running': batchRunning && batchProgress.currentTaskName === task.featureName && !batchResults[task.id],
+              }"
               type="button"
               @click="selectTask(task.id)"
             >
               <div class="task-item__top">
+                <input
+                  type="checkbox"
+                  class="task-check"
+                  :checked="checkedTaskIds.has(task.id)"
+                  @click.stop="toggleTaskCheck(task.id)"
+                />
                 <span class="task-item__index">{{ index + 1 }}</span>
+                <span v-if="batchResults[task.id]?.status === 'success'" class="task-badge task-badge--success" title="成功">&#10003;</span>
+                <span v-else-if="batchResults[task.id]?.status === 'error'" class="task-badge task-badge--error" title="失败">&#10007;</span>
                 <div class="task-item__capsules">
                   <span class="task-item__bucket">{{ task.recommendedBucket.replace('DataOptions', '').replace('private', 'P/') }}</span>
                   <span class="task-item__type">{{ task.templateKind }}</span>
@@ -389,9 +431,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
 import { useGenerator } from './composables/useGenerator';
-import { platformProfiles } from '@generator/platforms/profiles';
 
 const {
   appContext,
@@ -405,6 +445,8 @@ const {
   autoGenerating,
   loadingMarkets,
   marketDirectoryError,
+  platformOptions,
+  activePlatformName,
   availableMarkets,
   availableUsernames,
   taskQuery,
@@ -423,9 +465,19 @@ const {
   activityLog,
   probeAutoFill,
   loginSteps,
+  checkedTaskIds,
+  checkedTaskCount,
+  isAllTasksChecked,
+  batchRunning,
+  batchProgress,
+  batchResults,
   submit,
   importDocument,
   selectTask,
+  toggleTaskCheck,
+  toggleAllTasks,
+  runBatch,
+  cancelBatch,
   previewDiff,
   applyWrite,
   loginPlatform,
@@ -435,6 +487,4 @@ const {
   updateOutputFields,
   updateResponseHints,
 } = useGenerator();
-
-const activeProfile = computed(() => platformProfiles.find((item) => item.id === form.platformId));
 </script>

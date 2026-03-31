@@ -1,4 +1,4 @@
-export type PlatformId = 'PHDJS' | 'PHBSD' | 'PHZJX';
+export type PlatformId = string;
 
 export type RequirementSourceType = 'docx' | 'xlsx' | 'text' | 'unknown';
 export type GeneratorPresetId =
