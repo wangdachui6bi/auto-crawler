@@ -187,9 +187,6 @@
                 <button class="primary-button" type="button" :disabled="loading || !form.docPath" @click="submit">
                   {{ loading ? '生成中...' : '生成草稿' }}
                 </button>
-                <button class="secondary-button" type="button" :disabled="previewingWrite || !form.docPath" @click="previewDiff">
-                  {{ previewingWrite ? '比对中...' : '预览 diff' }}
-                </button>
               </div>
             </div>
 
@@ -387,9 +384,15 @@
               <p class="section-kicker">Write & Log</p>
               <h2>写入与日志</h2>
             </div>
-            <button class="secondary-button" type="button" :disabled="writing || !writePreview?.canWrite" @click="applyWrite">
-              {{ writing ? '写入中...' : '确认写入' }}
-            </button>
+            <div class="toolbar">
+              <label class="auto-write-toggle">
+                <input type="checkbox" v-model="autoWrite" />
+                <span>自动写入</span>
+              </label>
+              <button class="secondary-button" type="button" :disabled="writing || !result" @click="applyWrite">
+                {{ writing ? '写入中...' : '确认写入' }}
+              </button>
+            </div>
           </div>
 
           <div class="ops-scroll">
@@ -402,16 +405,6 @@
               <strong>推荐接口</strong>
               <p>{{ loginResult.suggestedTrace.method }} {{ loginResult.suggestedTrace.url }}</p>
             </div>
-
-            <details v-for="diff in writePreview?.diffs ?? []" :key="diff.path" class="result-fold">
-              <summary>
-                <div>
-                  <strong>{{ diff.relativePath }}</strong>
-                  <small>{{ diff.kind === 'create' ? '新建' : '更新' }}</small>
-                </div>
-              </summary>
-              <pre>{{ diff.diff }}</pre>
-            </details>
 
             <div v-if="writeResult" class="notice notice--success">
               已写入 {{ writeResult.writtenFiles.length }} 个文件
@@ -439,10 +432,10 @@ const {
   loginForm,
   loading,
   importing,
-  previewingWrite,
   writing,
   loggingIn,
   autoGenerating,
+  autoWrite,
   loadingMarkets,
   marketDirectoryError,
   platformOptions,
@@ -456,7 +449,6 @@ const {
   result,
   imported,
   selectedTask,
-  writePreview,
   writeResult,
   loginResult,
   error,
@@ -478,7 +470,6 @@ const {
   toggleAllTasks,
   runBatch,
   cancelBatch,
-  previewDiff,
   applyWrite,
   loginPlatform,
   cancelLogin,

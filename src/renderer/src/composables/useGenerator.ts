@@ -13,7 +13,6 @@ import type {
   PlatformId,
   RequirementTask,
   WritePlanApplyResult,
-  WritePlanPreview,
 } from '@shared/types';
 
 const initialForm: GenerationInput = {
@@ -36,9 +35,11 @@ const initialForm: GenerationInput = {
   dateRangeHint: '[-7, 1]',
   notes: [],
   generatorPreset: 'generic',
+  capturedRequestData: undefined,
 };
 
 const LOGIN_FORM_STORAGE_KEY = 'crawler-studio.login-form';
+const AUTO_WRITE_STORAGE_KEY = 'crawler-studio.auto-write';
 const accountTypeMap: Record<number, string> = {
   0: '用电侧',
   1: '发电侧',
@@ -155,6 +156,7 @@ function syncFormWithGeneratedInput(form: GenerationInput, nextInput: Generation
   form.dateRangeHint = nextInput.dateRangeHint;
   form.notes = [...nextInput.notes];
   form.generatorPreset = nextInput.generatorPreset;
+  form.capturedRequestData = nextInput.capturedRequestData ? { ...nextInput.capturedRequestData } : undefined;
 }
 
 function applyTaskToForm(form: GenerationInput, task: RequirementTask) {
@@ -174,6 +176,7 @@ function applyTaskToForm(form: GenerationInput, task: RequirementTask) {
   form.dateRangeHint = task.dateRangeHint;
   form.notes = task.notes;
   form.generatorPreset = task.generatorPreset;
+  form.capturedRequestData = undefined;
 }
 
 function toPayload(form: GenerationInput): GenerationInput {
@@ -197,6 +200,7 @@ function toPayload(form: GenerationInput): GenerationInput {
     dateRangeHint: form.dateRangeHint,
     notes: [...form.notes],
     generatorPreset: form.generatorPreset,
+    capturedRequestData: form.capturedRequestData ? { ...form.capturedRequestData } : undefined,
   };
 }
 
@@ -212,15 +216,14 @@ export function useGenerator() {
   });
   const loading = ref(false);
   const importing = ref(false);
-  const previewingWrite = ref(false);
   const writing = ref(false);
   const loggingIn = ref(false);
   const autoGenerating = ref(false);
+  const autoWrite = ref(window.localStorage.getItem(AUTO_WRITE_STORAGE_KEY) === '1');
   const loadingMarkets = ref(false);
   const result = ref<GenerationResult | null>(null);
   const imported = ref<ImportResult | null>(null);
   const selectedTask = ref<RequirementTask | null>(null);
-  const writePreview = ref<WritePlanPreview | null>(null);
   const writeResult = ref<WritePlanApplyResult | null>(null);
   const loginResult = ref<PlatformLoginResult | null>(null);
   const appContext = ref<AppContext | null>(null);
@@ -447,6 +450,10 @@ export function useGenerator() {
     { deep: true },
   );
 
+  watch(autoWrite, (value) => {
+    window.localStorage.setItem(AUTO_WRITE_STORAGE_KEY, value ? '1' : '0');
+  });
+
   watch(
     () => form.platformId,
     () => {
@@ -511,7 +518,6 @@ export function useGenerator() {
         loginForm.menuPath = nextSelectedTask.menuPath;
       }
       result.value = null;
-      writePreview.value = null;
       writeResult.value = null;
       probeAutoFill.value = null;
       taskQuery.value = '';
@@ -533,7 +539,6 @@ export function useGenerator() {
     applyTaskToForm(form, task);
     loginForm.menuPath = task.menuPath;
     result.value = null;
-    writePreview.value = null;
     writeResult.value = null;
     probeAutoFill.value = null;
     finishStatus(`已切换到任务「${task.title}」`);
@@ -546,7 +551,6 @@ export function useGenerator() {
     try {
       result.value = await window.crawlerStudio.generateDraft(toPayload(form));
       syncFormWithGeneratedInput(form, result.value.input);
-      writePreview.value = null;
       writeResult.value = null;
       finishStatus('代码草稿已生成');
     } catch (caughtError) {
@@ -554,21 +558,6 @@ export function useGenerator() {
       failStatus(error.value);
     } finally {
       loading.value = false;
-    }
-  }
-
-  async function previewDiff() {
-    previewingWrite.value = true;
-    error.value = '';
-    startStatus('正在计算写入 diff...');
-    try {
-      writePreview.value = await window.crawlerStudio.previewWritePlan(toPayload(form));
-      finishStatus(`diff 预览完成，共 ${writePreview.value.diffs.length} 处变更`);
-    } catch (caughtError) {
-      error.value = caughtError instanceof Error ? caughtError.message : '预览 diff 失败';
-      failStatus(error.value);
-    } finally {
-      previewingWrite.value = false;
     }
   }
 
@@ -627,9 +616,21 @@ export function useGenerator() {
             ? { ...item, status: 'done' }
             : item,
       );
-      writePreview.value = null;
       writeResult.value = null;
       finishStatus('已完成菜单接口分析、接口回填和代码草稿生成');
+
+      if (autoWrite.value) {
+        try {
+          writing.value = true;
+          startStatus('自动写入 frontend_monkey...');
+          writeResult.value = await window.crawlerStudio.applyWritePlan(toPayload(form));
+          finishStatus(`自动写入完成，共写入 ${writeResult.value.writtenFiles.length} 个文件`);
+        } catch (writeError) {
+          pushLog('error', `自动写入失败: ${writeError instanceof Error ? writeError.message : String(writeError)}`);
+        } finally {
+          writing.value = false;
+        }
+      }
     } catch (caughtError) {
       error.value = caughtError instanceof Error ? caughtError.message : '平台登录失败';
       failStatus(error.value);
@@ -736,6 +737,19 @@ export function useGenerator() {
               : s,
         );
         pushLog('success', `[${i + 1}/${tasks.length}]「${task.featureName}」完成`);
+
+        if (autoWrite.value) {
+          try {
+            writing.value = true;
+            startStatus(`[${i + 1}/${tasks.length}] 自动写入「${task.featureName}」...`);
+            writeResult.value = await window.crawlerStudio.applyWritePlan(toPayload(form));
+            pushLog('success', `[${i + 1}/${tasks.length}]「${task.featureName}」写入完成`);
+          } catch (writeError) {
+            pushLog('error', `[${i + 1}/${tasks.length}]「${task.featureName}」写入失败: ${writeError instanceof Error ? writeError.message : String(writeError)}`);
+          } finally {
+            writing.value = false;
+          }
+        }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         batchResults.value = { ...batchResults.value, [task.id]: { status: 'error', error: msg } };
@@ -794,10 +808,10 @@ export function useGenerator() {
     loginForm,
     loading,
     importing,
-    previewingWrite,
     writing,
     loggingIn,
     autoGenerating,
+    autoWrite,
     loadingMarkets,
     marketDirectory,
     marketDirectoryLoadedAt,
@@ -815,7 +829,6 @@ export function useGenerator() {
     result,
     imported,
     selectedTask,
-    writePreview,
     writeResult,
     loginResult,
     error,
@@ -838,7 +851,6 @@ export function useGenerator() {
     toggleAllTasks,
     runBatch,
     cancelBatch,
-    previewDiff,
     applyWrite,
     loginPlatform,
     cancelLogin,

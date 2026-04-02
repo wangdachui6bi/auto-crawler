@@ -71,7 +71,7 @@ function normalizeProgressLogLine(line: string): string | null {
   return trimmed;
 }
 
-function compactLoginResult(result: PlatformLoginResult): PlatformLoginResult {
+export function compactLoginResult(result: PlatformLoginResult): PlatformLoginResult {
   const compactSuggestedTrace = result.suggestedTrace
     ? {
         ...result.suggestedTrace,
@@ -87,6 +87,9 @@ function compactLoginResult(result: PlatformLoginResult): PlatformLoginResult {
     rawOutput: '',
     screenshotPath: undefined,
     cookies: undefined,
+    tableSnapshot: undefined,
+    suggestedTraceDataRows: undefined,
+    suggestedRequestBody: undefined,
   };
 }
 
@@ -253,7 +256,22 @@ export async function runPlatformLogin(
   const cacheKey = getCacheKey(input);
   const cached = cookieCache.get(cacheKey);
 
-  let fullResult = await spawnLoginScript(input, onProgress, cached?.cookiesJson);
+  let fullResult: PlatformLoginResult;
+  try {
+    fullResult = await spawnLoginScript(input, onProgress, cached?.cookiesJson);
+  } catch (err) {
+    if (cached) {
+      cookieCache.delete(cacheKey);
+      onProgress?.({
+        step: 'log',
+        message: '缓存会话执行失败，正在重新登录...',
+        at: new Date().toISOString(),
+      });
+      fullResult = await spawnLoginScript(input, onProgress);
+    } else {
+      throw err;
+    }
+  }
 
   if (fullResult.sessionExpired && cached) {
     cookieCache.delete(cacheKey);
@@ -280,5 +298,5 @@ export async function runPlatformLogin(
     at: new Date().toISOString(),
   });
 
-  return compactLoginResult(fullResult);
+  return fullResult;
 }

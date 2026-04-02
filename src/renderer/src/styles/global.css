@@ -926,12 +926,35 @@ textarea {
   margin: 0;
   padding: 10px 12px;
   overflow: auto;
+  max-height: 360px;
   background: #1e1a16;
   color: #e8ddd2;
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;
   font-family: 'SF Mono', 'Fira Code', 'Menlo', monospace;
+}
+
+/* ───── Auto-write toggle ───── */
+
+.auto-write-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.auto-write-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
 }
 
 /* ───── Activity log ───── */

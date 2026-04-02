@@ -369,6 +369,24 @@ function renderRowsSetter(): string {
   }`;
 }
 
+function renderRequestDataBlock(capturedData: Record<string, string> | undefined, fallbackLines: string[], indent: string): string {
+  const entries = capturedData && Object.keys(capturedData).length > 0
+    ? Object.entries(capturedData)
+    : null;
+  if (!entries) {
+    return fallbackLines.map((line) => `${indent}${line}`).join('\n');
+  }
+  return entries.map(([key, value]) => {
+    if (value === 'this.date') {
+      return `${indent}${key}: this.date,`;
+    }
+    if (/^\d+$/.test(value)) {
+      return `${indent}${key}: ${value},`;
+    }
+    return `${indent}${key}: '${escapeSingleQuotes(value)}',`;
+  }).join('\n');
+}
+
 function toOptionalChain(base: string, path: string): string {
   if (!path) {
     return base;
@@ -561,6 +579,933 @@ ${notes}
   };
 }
 
+function splitMenuPathSegments(menuPath: string): string[] {
+  return menuPath
+    .split('/')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function toExcelColumnName(index: number): string {
+  let value = index;
+  let result = '';
+  while (value >= 0) {
+    result = String.fromCharCode((value % 26) + 65) + result;
+    value = Math.floor(value / 26) - 1;
+  }
+  return result;
+}
+
+function buildColumnMapCode(title: string[], startColumnIndex = 1): string {
+  return title
+    .map((columnName, index) => `  ${toExcelColumnName(index + startColumnIndex)}: '${escapeSingleQuotes(columnName)}',`)
+    .join('\n');
+}
+
+function buildEmptyResultCode(title: string[]): string {
+  return title.map((columnName) => `      '${escapeSingleQuotes(columnName)}': [],`).join('\n');
+}
+
+function buildLabelPathLiteral(menuPath: string, featureName: string): string {
+  const filtered = splitMenuPathSegments(menuPath).filter((segment) => !/^(披露中心|信息披露|综合查询|首页)$/.test(segment));
+  const labelPath = filtered.length > 0 ? filtered : [featureName];
+  return `[${labelPath.map((item) => `'${escapeSingleQuotes(item)}'`).join(', ')}]`;
+}
+
+function toUnicodeTaggedLiteral(value: string): string {
+  return Array.from(value)
+    .map((char) => {
+      if (char === '+') {
+        return '%2B';
+      }
+      const code = char.charCodeAt(0);
+      return code >= 0x4e00 && code <= 0x9fff ? `[${code.toString(16)}]` : char;
+    })
+    .join('');
+}
+
+function inferLegacyOptionField(title: string[]): string | undefined {
+  const candidates = title.filter((item) => item !== '日期');
+  const priorityPatterns: RegExp[] = [
+    /机组名称|机组/,
+    /系统名称|系统/,
+    /节点名称|节点/,
+    /联络线名称|联络线/,
+    /线路名称|线路/,
+    /通道名称|通道/,
+    /断面名称|断面/,
+    /场站名称|场站/,
+    /设备名称|设备/,
+    /电厂名称|电厂/,
+  ];
+
+  for (const pattern of priorityPatterns) {
+    const matched = candidates.find((item) => pattern.test(item));
+    if (matched) {
+      return matched;
+    }
+  }
+
+  return undefined;
+}
+
+function inferLegacyTimeField(title: string[]): string | undefined {
+  return title.find((item) => /时刻|时间|时段|时点|周期/.test(item));
+}
+
+function inferLegacyValueField(title: string[], optionField?: string, timeField?: string): string {
+  return (
+    [...title]
+      .reverse()
+      .find((item) => item !== '日期' && item !== optionField && item !== timeField) ??
+    title.find((item) => item !== '日期') ??
+    '值'
+  );
+}
+
+function buildLegacySessionMeta(input: GenerationInput) {
+  const title = buildTitle(input);
+  const optionField = inferLegacyOptionField(title);
+  const timeField = inferLegacyTimeField(title);
+  const valueField = inferLegacyValueField(title, optionField, timeField);
+  const optionKey = optionField ? toUnicodeTaggedLiteral(optionField) : undefined;
+  return {
+    title,
+    optionField,
+    timeField,
+    valueField,
+    dateFilterLabel: '日期',
+    dateFilterKey: toUnicodeTaggedLiteral('日期'),
+    optionFilterKey: optionKey,
+    optionWidgetKey: optionKey ? `[5b]"${optionKey}"[5d]` : undefined,
+  };
+}
+
+function buildChartRowExpression(title: string[], optionField?: string): string {
+  const timeField = title.find((item) => /时刻|时间|时段/.test(item)) ?? '';
+  const nonDateFields = title.filter((item) => item !== '日期' && item !== optionField);
+  const valueField = [...nonDateFields].reverse().find((item) => item !== timeField) ?? nonDateFields[0] ?? '数值';
+  const seriesField =
+    optionField ??
+    title.find((item) => item !== '日期' && item !== timeField && item !== valueField && /名称|对象|通道|线路|节点|机组/.test(item)) ??
+    title.find((item) => item !== '日期' && item !== timeField && item !== valueField);
+
+  const rowItems = title.map((columnName) => {
+    if (columnName === '日期') {
+      return 'this.date';
+    }
+    if (columnName === timeField) {
+      return "`${point?.originalCategory ?? point?.x ?? point?.name ?? ''}`";
+    }
+    if (seriesField && columnName === seriesField) {
+      return optionField
+        ? 'optionLabel'
+        : "`${series?.seriesName ?? series?.name ?? series?.seriesLabel ?? ''}`";
+    }
+    if (columnName === valueField) {
+      return "`${point?.y ?? point?.value ?? point?.data ?? ''}`";
+    }
+    return "''";
+  });
+
+  return `[
+        ${rowItems.join(',\n        ')}
+      ]`;
+}
+
+function buildSessionInfoDisclosureChartArtifact(
+  input: GenerationInput,
+  profile: PlatformProfile,
+  functionName: string,
+  className: string,
+): GeneratedArtifact {
+  const legacyMeta = buildLegacySessionMeta(input);
+  const { title, optionField, dateFilterLabel, dateFilterKey, optionFilterKey } = legacyMeta;
+  const titleCode = title.map((item) => `'${escapeSingleQuotes(item)}'`).join(', ');
+  const menuPath = escapeSingleQuotes(input.menuPath);
+  const docPath = escapeSingleQuotes(input.docPath);
+  const featureName = escapeSingleQuotes(input.featureName);
+  const commentLines = input.notes.map((item) => `// ${escapeSingleQuotes(item)}`).join('\n');
+  const commonImport = optionField
+    ? "import { log_error, log_info, toUnicodeTagged } from '@/utils/common';"
+    : "import { log_error, log_info } from '@/utils/common';";
+  const baseImport = optionField
+    ? "import { getDataBySessionId, InfoNode, setTableFilter } from '@/utils/base';"
+    : "import { InfoNode, setTableFilter } from '@/utils/base';";
+  const optionHelpers = optionField
+    ? `
+import { processInBatches } from '@/utils/request';
+
+const OPTION_LABEL = '${escapeSingleQuotes(optionField)}';
+const OPTION_FILTER_KEY = '${escapeSingleQuotes(optionFilterKey ?? '')}';
+const CHART_SOURCE_NAME = 'CHART0_C_C_C_C';`
+    : '';
+  const optionMethods = optionField
+    ? `
+  buildOptionDependence() {
+    return {
+      '$' + DATE_FILTER_KEY: this.date,
+      [DATE_FILTER_KEY]: this.date,
+    };
+  }
+
+  async getOptionItems(sessionID: string) {
+    const options = await getDataBySessionId<any[]>({
+      sessionId: sessionID,
+      params: {
+        op: 'widget',
+        widgetname: encodeURI(OPTION_LABEL),
+      },
+      data: new URLSearchParams({
+        dependence: JSON.stringify(this.buildOptionDependence()),
+        startIndex: '0',
+        limitIndex: '500',
+        reload: 'true',
+      }),
+      type: 'form',
+      method: 'POST',
+    });
+    if (!Array.isArray(options)) {
+      log_error('获取筛选项失败', OPTION_LABEL, options);
+      return [];
+    }
+    return options;
+  }`
+    : '';
+  const optionBuildFilter = optionField
+    ? `
+  buildFilterParams(optionValue = '') {
+    return new URLSearchParams({
+      __parameters__: JSON.stringify({
+        ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+        [DATE_FILTER_KEY]: this.date,
+        ['LABEL' + OPTION_FILTER_KEY]: OPTION_FILTER_KEY + ':',
+        [OPTION_FILTER_KEY]: optionValue ? toUnicodeTagged(optionValue) : '',
+      }),
+      _: Date.now().toString(),
+    });
+  }`
+    : `
+  buildFilterParams() {
+    return new URLSearchParams({
+      __parameters__: JSON.stringify({
+        ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+        [DATE_FILTER_KEY]: this.date,
+      }),
+      _: Date.now().toString(),
+    });
+  }`;
+  const optionGetOriginData = optionField
+    ? `
+    const optionItems = await this.getOptionItems(sessionID as string);
+    if (!optionItems.length) {
+      log_info('筛选项为空', OPTION_LABEL);
+      return [];
+    }
+
+    const rowsArr: string[][] = [];
+    await processInBatches(
+      optionItems.map((item: any, index: number) => ({
+        title: item?.text ?? item?.value ?? \`\${OPTION_LABEL}\${index + 1}\`,
+        func: async () => {
+          const currentSessionID =
+            index === 0 ? (sessionID as string) : ((await InfoNode.getSessionIDByPath(LABEL_PATH, false)) as string);
+          if (!currentSessionID) {
+            log_error('重新获取 sessionId 失败', LABEL_PATH, index);
+            return;
+          }
+
+          const optionValue = item?.value ?? item?.text ?? '';
+          const optionLabel = item?.text ?? item?.value ?? '';
+          await setTableFilter(this.buildFilterParams(optionValue), currentSessionID);
+          const chartID = await getChartID(currentSessionID, { __chartsourcename__: CHART_SOURCE_NAME });
+          if (!chartID) {
+            log_error('获取 chartID 失败', currentSessionID, optionLabel);
+            return;
+          }
+
+          const chartAttr = await getChartOptions(currentSessionID, chartID);
+          const optionRows = this.handleChartResponse(chartAttr, optionLabel);
+          if (optionRows.length) {
+            rowsArr.push(...optionRows);
+          }
+        },
+      })),
+      1,
+    );
+    return rowsArr;`
+    : `
+    await setTableFilter(this.buildFilterParams(), sessionID as string);
+    const chartID = await getChartID(sessionID as string);
+    if (!chartID) {
+      log_error('获取 chartID 失败', sessionID);
+      return [];
+    }
+
+    const chartAttr = await getChartOptions(sessionID as string, chartID);
+    return this.handleChartResponse(chartAttr);`;
+
+  return {
+    kind: 'spider',
+    path: `${profile.provinceDir}/spiderFunc/${functionName}.ts`,
+    description: '信息披露老帆软图表任务模板，按 sessionId + setTableFilter + getChartID 方式生成',
+    content: `import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
+${commonImport}
+${baseImport}
+import { getChartID, getChartOptions } from '@/utils/FRParse';
+${optionHelpers}
+const LABEL_PATH = ${buildLabelPathLiteral(input.menuPath, input.featureName)};
+const DATE_FILTER_LABEL = '${escapeSingleQuotes(dateFilterLabel)}';
+const DATE_FILTER_KEY = '${escapeSingleQuotes(dateFilterKey)}';
+
+class ${className} extends CsvTableBase {
+  get title() {
+    return [${titleCode}];
+  }
+
+  get alias() {
+    return this.title.map((title) => [title]);
+  }
+
+  get exception() {
+    return [];
+  }
+
+  get ignore() {
+    return [];
+  }
+
+  protected rows = 1;
+  protected cols = this.title.length;
+${optionMethods}
+${optionBuildFilter}
+
+  async getOriginData() {
+    const sessionID = await InfoNode.getSessionIDByPath(LABEL_PATH, false);
+    if (!sessionID) {
+      log_error('获取 sessionId 失败', LABEL_PATH);
+      return [];
+    }
+${optionGetOriginData}
+  }
+
+  handleChartResponse(data: any, optionLabel = '') {
+    const seriesList = data?.series;
+    if (!Array.isArray(seriesList)) {
+      log_error('图表数据格式获取不正确', data);
+      return [];
+    }
+
+    return seriesList.flatMap((series: any) =>
+      (series?.data ?? []).map((point: any) => ${buildChartRowExpression(title, optionField)})
+    );
+  }
+
+${renderRowsSetter()}
+
+  async work() {
+    const rowsArr = await this.getOriginData();
+    if (!rowsArr.length) {
+      log_info('数据为空');
+      this.setEmptyWithTitle();
+      return;
+    }
+
+    this.rows = rowsArr.length;
+    this.init(false);
+    this.setData(rowsArr);
+  }
+}
+
+export default async function ${functionName}(selectedRange: string[]) {
+  return commonCrawlerFunc(selectedRange, ${className}, '${featureName}');
+}
+// sessionId 图表模板，优先按 chart 取数
+// 当前默认按 ${escapeSingleQuotes(dateFilterLabel)}${optionField ? ` + ${escapeSingleQuotes(optionField)}` : ''} 生成筛选参数
+${commentLines}
+// 菜单路径: ${menuPath}
+// 文档来源: ${docPath}
+`,
+  };
+}
+
+function buildSessionInfoDisclosureTableArtifact(
+  input: GenerationInput,
+  profile: PlatformProfile,
+  functionName: string,
+  className: string,
+): GeneratedArtifact {
+  const legacyMeta = buildLegacySessionMeta(input);
+  const { title, optionField, timeField, valueField, dateFilterLabel, dateFilterKey, optionFilterKey, optionWidgetKey } = legacyMeta;
+  const titleCode = title.map((item) => `'${escapeSingleQuotes(item)}'`).join(', ');
+  const menuPath = escapeSingleQuotes(input.menuPath);
+  const docPath = escapeSingleQuotes(input.docPath);
+  const featureName = escapeSingleQuotes(input.featureName);
+  const commentLines = input.notes.map((item) => `// ${escapeSingleQuotes(item)}`).join('\n');
+  const commonImport = optionField
+    ? "import { log_error, log_info, parseHtmlByColumnMap, parseTableHtml, toUnicodeTagged } from '@/utils/common';"
+    : "import { log_error, log_info, parseHtmlByColumnMap, parseTableHtml } from '@/utils/common';";
+  const optionHelpers = optionField
+    ? `
+import { processInBatches } from '@/utils/request';
+
+const OPTION_LABEL = '${escapeSingleQuotes(optionField)}';
+const OPTION_FILTER_KEY = '${escapeSingleQuotes(optionFilterKey ?? '')}';
+const OPTION_WIDGET_KEY = '${escapeSingleQuotes(optionWidgetKey ?? '')}';
+const REPORT_WIDGET_NAME = 'REPORT0_C_C_C_C_C_C';`
+    : `
+const REPORT_WIDGET_NAME = 'REPORT0_C_C_C_C_C_C';`;
+  const optionMethods = optionField
+    ? `
+  buildFilterPayload(optionValue = '') {
+    return {
+      ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+      [DATE_FILTER_KEY]: this.date,
+      ['LABEL' + OPTION_FILTER_KEY]: OPTION_FILTER_KEY + ':',
+      [OPTION_FILTER_KEY]: optionValue ? toUnicodeTagged(optionValue) : '',
+    };
+  }
+
+  async getOptionItems(sessionID: string) {
+    const response = await getDataBySessionId<Record<string, { data?: Array<{ text?: string; value?: string }> }>>({
+      sessionId: sessionID,
+      type: 'form',
+      params: {
+        _: Date.now().toString(),
+        op: 'fr_form',
+        cmd: 'form_getsource',
+        __widgetname__: OPTION_WIDGET_KEY,
+        __widgetvalue__: OPTION_WIDGET_KEY,
+      },
+      data: {
+        __parameters__: JSON.stringify(this.buildFilterPayload()),
+      },
+    });
+    const optionItems = response?.[OPTION_LABEL]?.data ?? [];
+    if (!Array.isArray(optionItems)) {
+      log_error('获取筛选项失败', OPTION_LABEL, response);
+      return [];
+    }
+    return optionItems;
+  }`
+    : `
+  buildFilterPayload() {
+    return {
+      ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+      [DATE_FILTER_KEY]: this.date,
+    };
+  }`;
+  const optionGetOriginData = optionField
+    ? `
+    const optionItems = await this.getOptionItems(sessionID as string);
+    if (!optionItems.length) {
+      log_info('筛选项为空', OPTION_LABEL);
+      return createEmptyResult();
+    }
+
+    const merged = createEmptyResult();
+    await processInBatches(
+      optionItems.map((item: any, index: number) => ({
+        title: item?.text ?? item?.value ?? \`\${OPTION_LABEL}\${index + 1}\`,
+        func: async () => {
+          const currentSessionID =
+            index === 0 ? (sessionID as string) : ((await InfoNode.getSessionIDByPath(LABEL_PATH, false)) as string);
+          if (!currentSessionID) {
+            log_error('重新获取 sessionId 失败', LABEL_PATH, index);
+            return;
+          }
+
+          const optionValue = item?.value ?? item?.text ?? '';
+          const optionLabel = item?.text ?? item?.value ?? '';
+          await setTableFilter(this.buildFilterParams(optionValue), currentSessionID);
+          const htmlTag = await this.getReportHtml(currentSessionID);
+          const parsed = this.parseHtmlTag(htmlTag, optionLabel);
+          this.mergeParsedResult(merged, parsed);
+        },
+      })),
+      1,
+    );
+    return merged;`
+    : `
+    await setTableFilter(this.buildFilterParams(), sessionID as string);
+    const htmlTag = await this.getReportHtml(sessionID as string);
+    return this.parseHtmlTag(htmlTag);`;
+
+  return {
+    kind: 'spider',
+    path: `${profile.provinceDir}/spiderFunc/${functionName}.ts`,
+    description: '信息披露老帆软表格任务模板，按 sessionId + getDataBySessionId + parseHtmlByColumnMap 方式生成',
+    content: `import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
+${commonImport}
+import { InfoNode, setTableFilter } from '@/utils/base';
+import { getDataBySessionId } from '@/utils/FRParse';
+${optionHelpers}
+const LABEL_PATH = ${buildLabelPathLiteral(input.menuPath, input.featureName)};
+const DATE_FILTER_LABEL = '${escapeSingleQuotes(dateFilterLabel)}';
+const DATE_FILTER_KEY = '${escapeSingleQuotes(dateFilterKey)}';
+const TIME_FIELD = '${escapeSingleQuotes(timeField ?? '')}';
+const VALUE_FIELD = '${escapeSingleQuotes(valueField)}';
+const COLUMN_MAP = {
+${buildColumnMapCode(title)}
+};
+
+function createEmptyResult() {
+  return {
+${buildEmptyResultCode(title)}
+  };
+}
+
+class ${className} extends CsvTableBase {
+  get title() {
+    return [${titleCode}];
+  }
+
+  get alias() {
+    return this.title.map((title) => [title]);
+  }
+
+  get exception() {
+    return [];
+  }
+
+  get ignore() {
+    return [];
+  }
+
+  protected rows = 1;
+  protected cols = this.title.length;
+
+${optionMethods}
+
+  buildFilterParams(optionValue = '') {
+    return new URLSearchParams({
+      __parameters__: JSON.stringify(this.buildFilterPayload(optionValue)),
+      _: Date.now().toString(),
+    });
+  }
+
+  async getReportHtml(sessionID: string) {
+    return getDataBySessionId<string>({
+      sessionId,
+      type: 'form',
+      method: 'POST',
+      data: {
+        op: 'fr_form',
+        cmd: 'load_report_content',
+        widgetName: REPORT_WIDGET_NAME,
+        __parameters__: null,
+        noCache: null,
+        pageIndex: '1',
+        _: Date.now().toString(),
+        __boxModel__: true,
+        reload: null,
+        _SHOWPARA: true,
+        _SHOWPARATEMPLATE: false,
+      },
+    });
+  }
+
+  mergeParsedResult(target: Record<string, string[]>, parsed: Record<string, string[]>) {
+    this.title.forEach((columnName) => {
+      target[columnName] = [...(target[columnName] ?? []), ...(parsed[columnName] ?? [])];
+    });
+  }
+
+  parseLegacyTableRows(tableRows: string[][], optionLabel = '') {
+    const result = createEmptyResult();
+    const timeValues = Array.from(
+      new Set(
+        tableRows
+          .flat()
+          .map((cell) => cell.trim())
+          .filter((cell) => /^\\d{1,2}:\\d{2}$/.test(cell))
+      )
+    );
+    const valueValues = tableRows
+      .flat()
+      .map((cell) => cell.trim())
+      .filter((cell) => /^-?\\d+(\\.\\d+)?$/.test(cell));
+    const rowCount = Math.min(timeValues.length, valueValues.length);
+
+    for (let index = 0; index < rowCount; index += 1) {
+      this.title.forEach((columnName) => {
+        if (columnName === '日期') {
+          result[columnName].push(this.date);
+          return;
+        }
+        if (${optionField ? "columnName === OPTION_LABEL" : 'false'}) {
+          result[columnName].push(optionLabel);
+          return;
+        }
+        if (TIME_FIELD && columnName === TIME_FIELD) {
+          result[columnName].push(timeValues[index] ?? '');
+          return;
+        }
+        if (columnName === VALUE_FIELD) {
+          result[columnName].push(valueValues[index] ?? '');
+          return;
+        }
+        result[columnName].push('');
+      });
+    }
+
+    return result;
+  }
+
+  parseHtmlTag(htmlTag: string, optionLabel = '') {
+    const parsed = parseHtmlByColumnMap(htmlTag, COLUMN_MAP, createEmptyResult(), 1);
+    const maxLength = Math.max(...this.title.map((columnName) => parsed[columnName]?.length ?? 0), 0);
+    if (maxLength > 0) {
+      this.title.forEach((columnName) => {
+        if (columnName === '日期' && parsed[columnName].length === 0) {
+          parsed[columnName] = Array(maxLength).fill(this.date);
+          return;
+        }
+        if (${optionField ? "columnName === OPTION_LABEL && parsed[columnName].length === 0" : 'false'}) {
+          parsed[columnName] = Array(maxLength).fill(optionLabel);
+          return;
+        }
+        if (parsed[columnName].length < maxLength) {
+          parsed[columnName] = [...parsed[columnName], ...Array(maxLength - parsed[columnName].length).fill('')];
+        }
+      });
+      return parsed;
+    }
+
+    return this.parseLegacyTableRows(parseTableHtml(htmlTag), optionLabel);
+  }
+
+  setColumnData(data: Record<string, string[]>) {
+    this.title.forEach((columnName) => {
+      this.setColumnWithData(columnName, data[columnName] ?? []);
+    });
+  }
+
+  async getOriginData() {
+    const sessionID = await InfoNode.getSessionIDByPath(LABEL_PATH, false);
+    if (!sessionID) {
+      log_error('获取 sessionId 失败', LABEL_PATH);
+      return createEmptyResult();
+    }
+${optionGetOriginData}
+  }
+
+  async work() {
+    const data = await this.getOriginData();
+    if (Object.values(data).every((rows) => rows.length === 0)) {
+      log_info('数据为空');
+      this.setEmptyWithTitle();
+      return;
+    }
+
+    this.rows = data[this.title[0]]?.length ?? 1;
+    this.init(false);
+    this.setColumnData(data);
+  }
+}
+
+export default async function ${functionName}(selectedRange: string[]) {
+  return commonCrawlerFunc(selectedRange, ${className}, '${featureName}');
+}
+// sessionId 信息披露表格模板，chart 不可用时回退到 html table
+// 当前默认按 ${escapeSingleQuotes(dateFilterLabel)}${optionField ? ` + ${escapeSingleQuotes(optionField)}` : ''} 生成筛选参数
+${commentLines}
+// 菜单路径: ${menuPath}
+// 文档来源: ${docPath}
+`,
+  };
+}
+
+function buildSessionHomepageTableArtifact(
+  input: GenerationInput,
+  profile: PlatformProfile,
+  functionName: string,
+  className: string,
+): GeneratedArtifact {
+  const legacyMeta = buildLegacySessionMeta(input);
+  const { title, optionField, timeField, valueField, dateFilterLabel, dateFilterKey, optionFilterKey } = legacyMeta;
+  const titleCode = title.map((item) => `'${escapeSingleQuotes(item)}'`).join(', ');
+  const menuSegments = splitMenuPathSegments(input.menuPath);
+  const leafMenu = escapeSingleQuotes(menuSegments[menuSegments.length - 1] || input.featureName);
+  const treeNodeImport =
+    profile.id === 'PHBHB' ? `import { TreeNode } from '@/province/${profile.id}/utils/base';` : "import { TreeNode } from '@/utils/base';";
+  const commentLines = input.notes.map((item) => `// ${escapeSingleQuotes(item)}`).join('\n');
+  const menuPath = escapeSingleQuotes(input.menuPath);
+  const docPath = escapeSingleQuotes(input.docPath);
+  const featureName = escapeSingleQuotes(input.featureName);
+  const commonImport = optionField
+    ? "import { log_error, log_info, parseHtmlByColumnMap, parseTableHtml, toUnicodeTagged } from '@/utils/common';"
+    : "import { log_error, log_info, parseHtmlByColumnMap, parseTableHtml } from '@/utils/common';";
+  const optionHelpers = optionField
+    ? `
+import { dayjs } from 'element-plus';
+
+const OPTION_LABEL = '${escapeSingleQuotes(optionField)}';
+const OPTION_FILTER_KEY = '${escapeSingleQuotes(optionFilterKey ?? '')}';
+const OPTION_WIDGET_NAME = encodeURI(OPTION_LABEL);`
+    : '';
+  const optionMethods = optionField
+    ? `
+  buildOptionDependence() {
+    return {
+      '$' + DATE_FILTER_KEY: this.date,
+      [DATE_FILTER_KEY]: this.date,
+      DATEINFO: this.date,
+      TEXTDATE: dayjs(this.date).format('YYYYMM'),
+    };
+  }
+
+  buildFilterPayload(optionValue = '') {
+    return {
+      ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+      [DATE_FILTER_KEY]: this.date,
+      DATEINFO: this.date,
+      TEXTDATE: dayjs(this.date).format('YYYYMM'),
+      ['LABEL' + OPTION_FILTER_KEY]: OPTION_FILTER_KEY + ':',
+      [OPTION_FILTER_KEY]: optionValue ? toUnicodeTagged(optionValue) : '',
+    };
+  }
+
+  async getOptionItems(sessionID: string) {
+    const options = await getDataBySessionId<any[]>({
+      sessionId: sessionID,
+      params: {
+        op: 'widget',
+        widgetname: OPTION_WIDGET_NAME,
+      },
+      data: new URLSearchParams({
+        dependence: JSON.stringify(this.buildOptionDependence()),
+        startIndex: '0',
+        limitIndex: '500',
+        reload: 'true',
+      }),
+      type: 'form',
+      method: 'POST',
+    });
+    if (!Array.isArray(options)) {
+      log_error('获取筛选项失败', OPTION_LABEL, options);
+      return [];
+    }
+    return options;
+  }`
+    : `
+  buildFilterPayload() {
+    return {
+      ['LABEL' + DATE_FILTER_KEY]: DATE_FILTER_KEY + ':',
+      [DATE_FILTER_KEY]: this.date,
+    };
+  }`;
+  const optionGetOriginData = optionField
+    ? `
+    const optionItems = await this.getOptionItems(sessionID as string);
+    if (!optionItems.length) {
+      log_info('筛选项为空', OPTION_LABEL);
+      return createEmptyResult();
+    }
+
+    const merged = createEmptyResult();
+    for (const [index, item] of optionItems.entries()) {
+      const currentSessionID =
+        index === 0 ? (sessionID as string) : ((await TreeNode.getSessionID('${leafMenu}', false)) as string);
+      if (!currentSessionID) {
+        log_error('重新获取 sessionId 失败', '${leafMenu}', index);
+        continue;
+      }
+
+      const optionValue = item?.value ?? item?.text ?? '';
+      const optionLabel = item?.text ?? item?.value ?? '';
+      await setTableFilter(this.buildFilterParams(optionValue), currentSessionID);
+      const htmlTag = await this.getReportHtml(currentSessionID);
+      const parsed = this.parseHtmlTag(htmlTag, optionLabel);
+      this.mergeParsedResult(merged, parsed);
+    }
+    return merged;`
+    : `
+    await setTableFilter(this.buildFilterParams(), sessionID as string);
+    const htmlTag = await this.getReportHtml(sessionID as string);
+    return this.parseHtmlTag(htmlTag);`;
+
+  return {
+    kind: 'spider',
+    path: `${profile.provinceDir}/spiderFunc/${functionName}.ts`,
+    description: '首页/交易平台老帆软表格模板，按 sessionId + getDataBySessionId + parseHtmlByColumnMap 方式生成',
+    content: `${treeNodeImport}
+import CsvTableBase, { commonCrawlerFunc } from '@/utils/baseDanfo';
+${commonImport}
+import { getDataBySessionId, setTableFilter } from '@/utils/FRParse';
+${optionHelpers}
+const DATE_FILTER_LABEL = '${escapeSingleQuotes(dateFilterLabel)}';
+const DATE_FILTER_KEY = '${escapeSingleQuotes(dateFilterKey)}';
+const TIME_FIELD = '${escapeSingleQuotes(timeField ?? '')}';
+const VALUE_FIELD = '${escapeSingleQuotes(valueField)}';
+const COLUMN_MAP = {
+${buildColumnMapCode(title)}
+};
+
+function createEmptyResult() {
+  return {
+${buildEmptyResultCode(title)}
+  };
+}
+
+class ${className} extends CsvTableBase {
+  get title() {
+    return [${titleCode}];
+  }
+
+  get alias() {
+    return this.title.map((title) => [title]);
+  }
+
+  get exception() {
+    return [];
+  }
+
+  get ignore() {
+    return [];
+  }
+
+  protected rows = 1;
+  protected cols = this.title.length;
+
+${optionMethods}
+
+  buildFilterParams(optionValue = '') {
+    return new URLSearchParams({
+      __parameters__: JSON.stringify(this.buildFilterPayload(optionValue)),
+      _: Date.now().toString(),
+    });
+  }
+
+  async getReportHtml(sessionID: string) {
+    return getDataBySessionId<string>({
+      sessionId,
+      type: 'form',
+      params: {
+        op: 'fr_form',
+        cmd: 'load_report_content',
+        widgetName: 'EXCEL',
+        pageIndex: '1',
+        _: Date.now().toString(),
+        __boxModel__: 'true',
+      },
+    });
+  }
+
+  mergeParsedResult(
+    target: Record<string, string[]>,
+    parsed: Record<string, string[]>,
+  ) {
+    this.title.forEach((columnName) => {
+      target[columnName] = [...(target[columnName] ?? []), ...(parsed[columnName] ?? [])];
+    });
+  }
+
+  setColumnData(data: Record<string, string[]>) {
+    this.title.forEach((columnName) => {
+      this.setColumnWithData(columnName, data[columnName] ?? []);
+    });
+  }
+
+  parseLegacyTableRows(tableRows: string[][], optionLabel = '') {
+    const result = createEmptyResult();
+    const timeValues = Array.from(
+      new Set(
+        tableRows
+          .flat()
+          .map((cell) => cell.trim())
+          .filter((cell) => /^\\d{1,2}:\\d{2}$/.test(cell))
+      )
+    );
+    const valueValues = tableRows
+      .flat()
+      .map((cell) => cell.trim())
+      .filter((cell) => /^-?\\d+(\\.\\d+)?$/.test(cell));
+    const rowCount = Math.min(timeValues.length, valueValues.length);
+
+    for (let index = 0; index < rowCount; index += 1) {
+      this.title.forEach((columnName) => {
+        if (columnName === '日期') {
+          result[columnName].push(this.date);
+          return;
+        }
+        if (${optionField ? "columnName === OPTION_LABEL" : 'false'}) {
+          result[columnName].push(optionLabel);
+          return;
+        }
+        if (TIME_FIELD && columnName === TIME_FIELD) {
+          result[columnName].push(timeValues[index] ?? '');
+          return;
+        }
+        if (columnName === VALUE_FIELD) {
+          result[columnName].push(valueValues[index] ?? '');
+          return;
+        }
+        result[columnName].push('');
+      });
+    }
+
+    return result;
+  }
+
+  parseHtmlTag(htmlTag: string, optionLabel = '') {
+    const parsed = parseHtmlByColumnMap(htmlTag, COLUMN_MAP, createEmptyResult(), 1);
+    const maxLength = Math.max(...this.title.map((columnName) => parsed[columnName]?.length ?? 0), 0);
+    if (maxLength > 0) {
+      this.title.forEach((columnName) => {
+        if (columnName === '日期' && parsed[columnName].length === 0) {
+          parsed[columnName] = Array(maxLength).fill(this.date);
+          return;
+        }
+        if (${optionField ? "columnName === OPTION_LABEL && parsed[columnName].length === 0" : 'false'}) {
+          parsed[columnName] = Array(maxLength).fill(optionLabel);
+          return;
+        }
+        if (parsed[columnName].length < maxLength) {
+          parsed[columnName] = [...parsed[columnName], ...Array(maxLength - parsed[columnName].length).fill('')];
+        }
+      });
+      return parsed;
+    }
+
+    return this.parseLegacyTableRows(parseTableHtml(htmlTag), optionLabel);
+  }
+
+  async getOriginData() {
+    const sessionID = await TreeNode.getSessionID('${leafMenu}', false);
+    if (!sessionID) {
+      log_error('获取 sessionId 失败', '${leafMenu}');
+      return createEmptyResult();
+    }
+${optionGetOriginData}
+  }
+
+  async work() {
+    const data = await this.getOriginData();
+    if (Object.values(data).every((rows) => rows.length === 0)) {
+      log_info('数据为空');
+      this.setEmptyWithTitle();
+      return;
+    }
+
+    this.rows = data[this.title[0]]?.length ?? 1;
+    this.init(false);
+    this.setColumnData(data);
+  }
+}
+
+export default async function ${functionName}(selectedRange: string[]) {
+  return commonCrawlerFunc(selectedRange, ${className}, '${featureName}');
+}
+// sessionId 帆软表格模板，适合首页或交易平台里的老报表页面
+// 当前默认按 ${escapeSingleQuotes(dateFilterLabel)}${optionField ? ` + ${escapeSingleQuotes(optionField)}` : ''} 生成筛选参数
+${commentLines}
+// 菜单路径: ${menuPath}
+// 文档来源: ${docPath}
+`,
+  };
+}
+
 function buildGenericSpiderBody(input: GenerationInput, profile: PlatformProfile): { functionName: string; className: string; content: string } {
   const namingHints = [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints];
   const functionName = toIdentifier(input.featureName, namingHints);
@@ -574,6 +1519,30 @@ function buildGenericSpiderBody(input: GenerationInput, profile: PlatformProfile
   const docPath = escapeSingleQuotes(input.docPath);
   const featureName = escapeSingleQuotes(input.featureName);
   const commentLines = input.notes.map((item) => `// ${escapeSingleQuotes(item)}`).join('\n');
+
+  if (input.generatorPreset === 'sessionid_info_disclosure_chart') {
+    return {
+      functionName,
+      className,
+      content: buildSessionInfoDisclosureChartArtifact(input, profile, functionName, className).content,
+    };
+  }
+
+  if (input.generatorPreset === 'sessionid_info_disclosure_table') {
+    return {
+      functionName,
+      className,
+      content: buildSessionInfoDisclosureTableArtifact(input, profile, functionName, className).content,
+    };
+  }
+
+  if (input.generatorPreset === 'sessionid_homepage_fr_table') {
+    return {
+      functionName,
+      className,
+      content: buildSessionHomepageTableArtifact(input, profile, functionName, className).content,
+    };
+  }
 
   if (input.templateKind === 'file') {
     const topLabel = escapeSingleQuotes(input.menuPath.split('/')[0]?.trim() || '顶级菜单名称xx');
@@ -621,6 +1590,7 @@ ${commentLines}
   }
 
   if (profile.id === 'PHBSD') {
+    const phbsdDataBlock = renderRequestDataBlock(input.capturedRequestData, ['date: this.date,'], '        ');
     return {
       functionName,
       className,
@@ -665,7 +1635,7 @@ class ${className} extends CsvTableBase {
         'X-Web-Path': '${menuPath || '/TODO/X-Web-Path'}',
       },
       data: {
-        date: this.date,
+${phbsdDataBlock}
       },
     });
     const rows = ${toOptionalChain('res', input.responseRowsPath?.trim() || 'data.data')};
@@ -716,6 +1686,11 @@ ${commentLines}
   }
 
   if (profile.id === 'PHZJX') {
+    const phzjxDataBlock = renderRequestDataBlock(
+      input.capturedRequestData,
+      ["sdate: this.date,", "edate: this.date,", "size: 9999,", "page: 1,"],
+      '        ',
+    );
     return {
       functionName,
       className,
@@ -760,10 +1735,7 @@ class ${className} extends CsvTableBase {
         currentRoute: '${menuPath || '/dashboard'}',
       },
       data: {
-        sdate: this.date,
-        edate: this.date,
-        size: 9999,
-        page: 1,
+${phzjxDataBlock}
       },
     });
     const rows = ${toOptionalChain('res', input.responseRowsPath?.trim() || 'data.list')};
@@ -907,6 +1879,27 @@ export function buildSpiderArtifact(input: GenerationInput, profile: PlatformPro
   const preset = profile.id === 'PHZJX' ? getPhzjxPreset(input) : undefined;
   if (preset) {
     return buildPhzjxPresetSpiderArtifact(input, preset);
+  }
+
+  if (input.generatorPreset === 'sessionid_info_disclosure_chart') {
+    const namingHints = [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints];
+    const functionName = toIdentifier(input.featureName, namingHints);
+    const className = toClassName(input.featureName, namingHints);
+    return buildSessionInfoDisclosureChartArtifact(input, profile, functionName, className);
+  }
+
+  if (input.generatorPreset === 'sessionid_info_disclosure_table') {
+    const namingHints = [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints];
+    const functionName = toIdentifier(input.featureName, namingHints);
+    const className = toClassName(input.featureName, namingHints);
+    return buildSessionInfoDisclosureTableArtifact(input, profile, functionName, className);
+  }
+
+  if (input.generatorPreset === 'sessionid_homepage_fr_table') {
+    const namingHints = [input.menuPath ?? '', input.requestUrl ?? '', ...input.responseFieldHints];
+    const functionName = toIdentifier(input.featureName, namingHints);
+    const className = toClassName(input.featureName, namingHints);
+    return buildSessionHomepageTableArtifact(input, profile, functionName, className);
   }
 
   const { functionName, content } = buildGenericSpiderBody(input, profile);

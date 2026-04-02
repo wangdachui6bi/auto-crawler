@@ -92,6 +92,15 @@ function generateUuid() {
 
 const SCRIPT_TIMEOUT_MS = 90_000;
 
+function isTargetClosedError(err) {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  return /Target page, context or browser has been closed|Target closed|Protocol error.*Target closed/i.test(
+    err.message,
+  );
+}
+
 async function waitForNetworkSettle(page, maxWaitMs = 8_000, quietMs = 1_500) {
   let inflight = 0;
   let lastActivity = Date.now();
@@ -108,7 +117,14 @@ async function waitForNetworkSettle(page, maxWaitMs = 8_000, quietMs = 1_500) {
   page.on("requestfailed", onDone);
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
-    await page.waitForTimeout(300);
+    try {
+      await page.waitForTimeout(300);
+    } catch (err) {
+      if (isTargetClosedError(err)) {
+        break;
+      }
+      throw err;
+    }
     if (inflight === 0 && Date.now() - lastActivity >= quietMs) {
       break;
     }
@@ -340,8 +356,22 @@ function scoreTrace(trace, targetFields, featureName, menuPath, menuClickTime) {
   if (trace.responseFieldPaths.length > 0) {
     score += Math.min(12, trace.responseFieldPaths.length / 4);
   }
+  const isChartLikeTrace =
+    trace.responseFieldPaths.some((item) => /^chartAttr(\.|$)|^chartAttr\.series/i.test(item)) ||
+    /op=chart|writer_out_html|chartAttr/i.test(
+      `${trace.url} ${trace.responseBodySnippet ?? ""}`,
+    );
+  if (isChartLikeTrace) {
+    score += 36;
+  }
   if (
     trace.responseFieldPaths.some((item) => /rows|list|total|page/i.test(item))
+  ) {
+    score += 18;
+  }
+  if (
+    isChartLikeTrace &&
+    targetFields.some((item) => /时刻|时间|时段|潮流|负荷|出力|电价|电力/.test(item))
   ) {
     score += 18;
   }
@@ -367,6 +397,7 @@ function compactTrace(trace) {
     ...trace,
     responseFieldPaths: trace.responseFieldPaths.slice(0, 12),
     responseBodySnippet: undefined,
+    requestBody: undefined,
   };
 }
 
@@ -382,6 +413,263 @@ function selectUsefulTraces(traces) {
     deduped.push(trace);
   }
   return deduped.slice(0, 4).map(compactTrace);
+}
+
+function extractDataRows(trace, maxRows = 3) {
+  const { responseBodySnippet, responseFieldPaths = [] } = trace;
+  if (!responseBodySnippet) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(responseBodySnippet);
+
+    const arrayPrefixes = new Map();
+    for (const path of responseFieldPaths) {
+      const marker = path.indexOf("[]");
+      if (marker === -1) {
+        continue;
+      }
+      const prefix = path.slice(0, marker);
+      arrayPrefixes.set(prefix, (arrayPrefixes.get(prefix) ?? 0) + 1);
+    }
+
+    const sorted = [...arrayPrefixes.entries()].sort(
+      (left, right) => right[1] - left[1],
+    );
+    for (const [pathStr] of sorted) {
+      let current = parsed;
+      for (const segment of pathStr.split(".").filter(Boolean)) {
+        current = current?.[segment];
+      }
+      if (
+        Array.isArray(current) &&
+        current.length > 0 &&
+        typeof current[0] === "object" &&
+        current[0] !== null
+      ) {
+        return current.slice(0, maxRows);
+      }
+    }
+
+    const candidates = [
+      parsed?.data?.rows,
+      parsed?.data?.list,
+      parsed?.data?.data,
+      parsed?.rows,
+      parsed?.list,
+    ];
+    for (const candidate of candidates) {
+      if (
+        Array.isArray(candidate) &&
+        candidate.length > 0 &&
+        typeof candidate[0] === "object" &&
+        candidate[0] !== null
+      ) {
+        return candidate.slice(0, maxRows);
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function evaluateTableExtraction() {
+  function matchHeadersToBody(leafThs, bodyCells) {
+    return bodyCells.map((td) => {
+      const tdRect = td.getBoundingClientRect();
+      let bestTh = null;
+      let bestDist = Infinity;
+      for (const th of leafThs) {
+        const thRect = th.getBoundingClientRect();
+        const dist = Math.abs(thRect.left - tdRect.left);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestTh = th;
+        }
+      }
+      if (bestDist > 50) {
+        return "";
+      }
+      const cell = bestTh?.querySelector(".cell");
+      return (
+        cell?.textContent?.trim() ?? bestTh?.textContent?.trim() ?? ""
+      );
+    });
+  }
+
+  function tryExtractFromDoc(doc) {
+    const elTable = doc.querySelector(".el-table");
+    if (elTable) {
+      const headerWrapper = elTable.querySelector(
+        ".el-table__header-wrapper",
+      );
+      const bodyWrapper = elTable.querySelector(".el-table__body-wrapper");
+      if (headerWrapper && bodyWrapper) {
+        const firstBodyRow = bodyWrapper.querySelector("tbody tr");
+        if (firstBodyRow) {
+          const bodyCells = [...firstBodyRow.querySelectorAll("td")];
+          const allThs = [...headerWrapper.querySelectorAll("thead th")];
+          const leafThs = allThs.filter((th) => {
+            const cs = parseInt(th.getAttribute("colspan") || "1", 10);
+            return cs <= 1;
+          });
+          const headers = matchHeadersToBody(leafThs, bodyCells);
+          const rows = [...bodyWrapper.querySelectorAll("tbody tr")]
+            .slice(0, 3)
+            .map((tr) =>
+              [...tr.querySelectorAll("td")].map((td) => {
+                const cell = td.querySelector(".cell");
+                return (
+                  cell?.textContent?.trim() ?? td.textContent?.trim() ?? ""
+                );
+              }),
+            );
+          if (headers.some((h) => h)) {
+            return { headers, rows };
+          }
+        }
+      }
+    }
+
+    const table = doc.querySelector("table");
+    if (table) {
+      const firstBodyRow = table.querySelector("tbody tr");
+      if (firstBodyRow) {
+        const bodyCells = [...firstBodyRow.querySelectorAll("td")];
+        const allThs = [...table.querySelectorAll("thead th")];
+        const leafThs = allThs.filter((th) => {
+          const cs = parseInt(th.getAttribute("colspan") || "1", 10);
+          return cs <= 1;
+        });
+        const headers = matchHeadersToBody(leafThs, bodyCells);
+        const rows = [...table.querySelectorAll("tbody tr")]
+          .slice(0, 3)
+          .map((tr) =>
+            [...tr.querySelectorAll("td")].map(
+              (td) => td.textContent?.trim() ?? "",
+            ),
+          );
+        if (headers.some((h) => h)) {
+          return { headers, rows };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  const mainResult = tryExtractFromDoc(document);
+  if (mainResult) {
+    return mainResult;
+  }
+
+  const iframes = document.querySelectorAll("iframe");
+  for (const iframe of iframes) {
+    try {
+      const doc =
+        iframe.contentDocument || iframe.contentWindow?.document;
+      if (!doc) {
+        continue;
+      }
+      const result = tryExtractFromDoc(doc);
+      if (result) {
+        return result;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return { headers: [], rows: [] };
+}
+
+async function findTableFrame(page, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  let attempt = 0;
+
+  while (Date.now() < deadline) {
+    attempt++;
+
+    for (const frame of page.frames()) {
+      try {
+        const el = await frame.$(".el-table, table");
+        if (el) {
+          return frame;
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    for (const frame of page.frames()) {
+      try {
+        const iframeEls = await frame.$$("iframe");
+        for (const iframeEl of iframeEls) {
+          try {
+            const childFrame = await iframeEl.contentFrame();
+            if (!childFrame) {
+              continue;
+            }
+            const el = await childFrame.$(".el-table, table");
+            if (el) {
+              return childFrame;
+            }
+          } catch {
+            continue;
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    if (attempt <= 2) {
+      const frameUrls = page
+        .frames()
+        .map((f) => f.url())
+        .filter((u) => u && u !== "about:blank");
+      console.log(
+        `[progress] log|表格搜索第 ${attempt} 次未命中，共 ${frameUrls.length} 个有效 frame`,
+      );
+    }
+
+    try {
+      await page.waitForTimeout(1000);
+    } catch {
+      break;
+    }
+  }
+
+  console.log(
+    `[progress] log|${attempt} 次尝试后仍未通过 Playwright frame 找到表格`,
+  );
+  return null;
+}
+
+async function extractTableSnapshot(page) {
+  const targetFrame = await findTableFrame(page, 10000);
+
+  if (targetFrame) {
+    try {
+      await targetFrame.waitForSelector(
+        ".el-table__body-wrapper tbody tr, table tbody tr",
+        { timeout: 5000 },
+      );
+      await targetFrame.waitForTimeout(300);
+    } catch {}
+
+    const frameResult = await targetFrame
+      .evaluate(evaluateTableExtraction)
+      .catch(() => null);
+    if (frameResult && frameResult.headers.length > 0) {
+      return frameResult;
+    }
+  }
+
+  return page
+    .evaluate(evaluateTableExtraction)
+    .catch(() => ({ headers: [], rows: [] }));
 }
 
 function shouldIgnoreTraceUrl(url) {
@@ -603,10 +891,16 @@ async function clickDisclosureTopMenu(page, segment) {
 }
 
 async function waitForDisclosureTree(page) {
-  await page
-    .waitForSelector(".el-tree-node", { timeout: 10_000 })
-    .catch(() => null);
-  await page.waitForTimeout(500);
+  try {
+    await page
+      .waitForSelector(".el-tree-node", { timeout: 10_000 })
+      .catch(() => null);
+    await page.waitForTimeout(500);
+  } catch (err) {
+    if (!isTargetClosedError(err)) {
+      throw err;
+    }
+  }
 }
 
 async function expandDisclosureTreePath(page, menuTitle) {
@@ -680,6 +974,10 @@ async function gotoBestEffort(page, url, logs, label) {
       .catch(() => null);
     logs.push(`${label} 打开成功: ${url}`);
   } catch (error) {
+    if (isTargetClosedError(error)) {
+      logs.push(`${label} 浏览器页面已关闭`);
+      throw error;
+    }
     logs.push(
       `${label} 打开失败: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -691,7 +989,15 @@ async function navigateStandardMenuPath(page, segments, logs) {
   let lastClickedAt = 0;
 
   for (const segment of segments) {
-    await page.waitForTimeout(600);
+    try {
+      await page.waitForTimeout(600);
+    } catch (err) {
+      if (isTargetClosedError(err)) {
+        logs.push("浏览器页面已关闭，停止菜单导航");
+        break;
+      }
+      throw err;
+    }
     const success = await clickMenuByText(page, segment);
     if (!success) {
       logs.push(`未找到菜单片段: ${segment}`);
@@ -723,102 +1029,112 @@ async function navigateDisclosureCenterPath(
     ? remaining
     : [maybeTopLabel, ...remaining].filter(Boolean);
 
-  await gotoBestEffort(
-    activePage,
-    `${origin}${INFORMATION_DISCLOSURE_URL}`,
-    logs,
-    "信息披露页面",
-  );
-  await waitForDisclosureTree(activePage);
-  logs.push("已直接打开信息披露平台页面");
-  if (launcher) {
-    clicked.push(launcher);
-  }
-
-  if (!topLabel) {
-    return { clicked, lastClickedAt, activePage };
-  }
-
-  const topMenus = await queryDisclosureTopMenus(
-    activePage,
-    origin,
-    marketId,
-  ).catch((error) => {
-    logs.push(
-      `queryParent 查询失败: ${error instanceof Error ? error.message : String(error)}`,
+  try {
+    await gotoBestEffort(
+      activePage,
+      `${origin}${INFORMATION_DISCLOSURE_URL}`,
+      logs,
+      "信息披露页面",
     );
-    return [];
-  });
-  if (topMenus.length) {
-    logs.push(`queryParent 已返回 ${topMenus.length} 个披露中心一级菜单`);
-  }
-
-  const topMenu = topMenus.find((item) => item?.label === topLabel);
-  if (!topMenu) {
-    logs.push(`queryParent 未识别到一级菜单: ${topLabel}`);
-  }
-
-  await activePage.waitForTimeout(500);
-  const topClicked = await clickDisclosureTopMenu(activePage, topLabel);
-  if (topClicked) {
-    clicked.push(topLabel);
-    lastClickedAt = Date.now();
-    console.log(`[progress] menu|已点击菜单 ${topLabel}`);
-    logs.push(`已点击一级 tab: ${topLabel}`);
     await waitForDisclosureTree(activePage);
-  } else {
-    logs.push(`未找到一级 tab: ${topLabel}`);
-  }
+    logs.push("已直接打开信息披露平台页面");
+    if (launcher) {
+      clicked.push(launcher);
+    }
 
-  if (!restPath.length) {
-    return { clicked, lastClickedAt, activePage };
-  }
+    if (!topLabel) {
+      return { clicked, lastClickedAt, activePage };
+    }
 
-  if (topMenu?.guid) {
-    const children = await queryDisclosureChildren(
+    const topMenus = await queryDisclosureTopMenus(
       activePage,
       origin,
       marketId,
-      topMenu.guid,
     ).catch((error) => {
       logs.push(
-        `changeInformationTypeIdNew 查询失败: ${error instanceof Error ? error.message : String(error)}`,
+        `queryParent 查询失败: ${error instanceof Error ? error.message : String(error)}`,
       );
       return [];
     });
-    if (children.length) {
-      logs.push(`已拉取一级菜单 ${topLabel} 的子节点`);
+    if (topMenus.length) {
+      logs.push(`queryParent 已返回 ${topMenus.length} 个披露中心一级菜单`);
     }
 
-    const targetNode = findNodeByLabelPath(children, restPath);
-    if (targetNode) {
-      logs.push(`菜单树已识别目标节点: ${restPath.join(" > ")}`);
-    } else {
-      logs.push(`菜单树未完全识别目标节点: ${restPath.join(" > ")}`);
+    const topMenu = topMenus.find((item) => item?.label === topLabel);
+    if (!topMenu) {
+      logs.push(`queryParent 未识别到一级菜单: ${topLabel}`);
     }
-  }
 
-  for (let index = 0; index < restPath.length; index += 1) {
-    const segment = restPath[index];
-    const isLast = index === restPath.length - 1;
-    await activePage.waitForTimeout(400);
-    const success = isLast
-      ? await clickDisclosureLeafMenu(activePage, segment)
-      : await expandDisclosureTreePath(activePage, segment);
-    if (!success) {
-      logs.push(`未找到左侧菜单: ${segment}`);
-      break;
-    }
-    clicked.push(segment);
-    lastClickedAt = Date.now();
-    console.log(`[progress] menu|已点击菜单 ${segment}`);
-    logs.push(
-      isLast ? `已点击左侧叶子菜单: ${segment}` : `已展开左侧菜单: ${segment}`,
-    );
-    if (isLast) {
-      await waitForNetworkSettle(activePage, 6_000, 1_200);
+    await activePage.waitForTimeout(500);
+    const topClicked = await clickDisclosureTopMenu(activePage, topLabel);
+    if (topClicked) {
+      clicked.push(topLabel);
+      lastClickedAt = Date.now();
+      console.log(`[progress] menu|已点击菜单 ${topLabel}`);
+      logs.push(`已点击一级 tab: ${topLabel}`);
+      await waitForDisclosureTree(activePage);
     } else {
-      await activePage.waitForTimeout(300);
+      logs.push(`未找到一级 tab: ${topLabel}`);
+    }
+
+    if (!restPath.length) {
+      return { clicked, lastClickedAt, activePage };
+    }
+
+    if (topMenu?.guid) {
+      const children = await queryDisclosureChildren(
+        activePage,
+        origin,
+        marketId,
+        topMenu.guid,
+      ).catch((error) => {
+        logs.push(
+          `changeInformationTypeIdNew 查询失败: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return [];
+      });
+      if (children.length) {
+        logs.push(`已拉取一级菜单 ${topLabel} 的子节点`);
+      }
+
+      const targetNode = findNodeByLabelPath(children, restPath);
+      if (targetNode) {
+        logs.push(`菜单树已识别目标节点: ${restPath.join(" > ")}`);
+      } else {
+        logs.push(`菜单树未完全识别目标节点: ${restPath.join(" > ")}`);
+      }
+    }
+
+    for (let index = 0; index < restPath.length; index += 1) {
+      const segment = restPath[index];
+      const isLast = index === restPath.length - 1;
+      await activePage.waitForTimeout(400);
+      const success = isLast
+        ? await clickDisclosureLeafMenu(activePage, segment)
+        : await expandDisclosureTreePath(activePage, segment);
+      if (!success) {
+        logs.push(`未找到左侧菜单: ${segment}`);
+        break;
+      }
+      clicked.push(segment);
+      lastClickedAt = Date.now();
+      console.log(`[progress] menu|已点击菜单 ${segment}`);
+      logs.push(
+        isLast
+          ? `已点击左侧叶子菜单: ${segment}`
+          : `已展开左侧菜单: ${segment}`,
+      );
+      if (isLast) {
+        await waitForNetworkSettle(activePage, 6_000, 1_200);
+      } else {
+        await activePage.waitForTimeout(300);
+      }
+    }
+  } catch (err) {
+    if (isTargetClosedError(err)) {
+      logs.push("浏览器页面已关闭，停止菜单导航");
+    } else {
+      throw err;
     }
   }
 
@@ -874,10 +1190,15 @@ async function openDashboardAndCapture({
       if (!["xhr", "fetch", "document"].includes(resourceType)) {
         return;
       }
+      let requestBody = null;
+      try {
+        requestBody = request.postData() ?? null;
+      } catch {}
       const item = {
         url: request.url(),
         method: request.method(),
         resourceType,
+        requestBody,
         startedAt: new Date().toISOString(),
         responseFieldPaths: [],
         matchedFields: [],
@@ -948,25 +1269,51 @@ async function openDashboardAndCapture({
   const page = await context.newPage();
   registerTraceListeners(page);
 
+  let activePage = page;
+  let menuNavigation = [];
+  let lastClickedAt = 0;
+  let tableSnapshot = { headers: [], rows: [] };
+
   try {
     await applyCookies(context, origin, cookies);
-    await gotoBestEffort(page, origin, logs, "根页面");
-    await page.evaluate((objPath) => {
-      window.localStorage.setItem("objPath", objPath);
-    }, LOCAL_STORAGE_PATH);
-    await gotoBestEffort(page, `${origin}/#/dashboard`, logs, "Dashboard");
-    await page.waitForTimeout(1_000);
 
-    const {
-      clicked: menuNavigation,
-      lastClickedAt,
-      activePage,
-    } = await navigateMenuPath(page, origin, marketId, menuPath, logs);
-    if (menuNavigation.length) {
-      await waitForNetworkSettle(activePage, 8_000, 1_500);
+    try {
+      await gotoBestEffort(page, origin, logs, "根页面");
+      await page.evaluate((objPath) => {
+        window.localStorage.setItem("objPath", objPath);
+      }, LOCAL_STORAGE_PATH);
+      await gotoBestEffort(page, `${origin}/#/dashboard`, logs, "Dashboard");
+      await page.waitForTimeout(1_000);
+
+      const navResult = await navigateMenuPath(
+        page,
+        origin,
+        marketId,
+        menuPath,
+        logs,
+      );
+      menuNavigation = navResult.clicked;
+      lastClickedAt = navResult.lastClickedAt;
+      activePage = navResult.activePage;
+      if (menuNavigation.length) {
+        await waitForNetworkSettle(activePage, 8_000, 1_500);
+      }
+
+      console.log("[progress] analyze|正在分析接口与字段匹配");
+
+      tableSnapshot = await extractTableSnapshot(activePage);
+      logs.push(
+        `DOM 表格提取: ${tableSnapshot.headers.length} 列, ${tableSnapshot.rows.length} 行`,
+      );
+    } catch (navError) {
+      if (isTargetClosedError(navError)) {
+        logs.push("浏览器页面已关闭，使用已捕获的数据继续分析");
+        console.log("[progress] log|浏览器页面已关闭，使用已捕获的数据继续");
+      } else {
+        throw navError;
+      }
     }
 
-    console.log("[progress] analyze|正在分析接口与字段匹配");
     const relevantTraces = filterRelevantTraces(traces, lastClickedAt);
     logs.push(`进入目标菜单后共捕获 ${relevantTraces.length} 条候选请求`);
     const scoredTraces = relevantTraces.map((trace) =>
@@ -976,15 +1323,38 @@ async function openDashboardAndCapture({
     if (sessionExpired) {
       logs.push("检测到 401 会话过期");
     }
+
+    const fullSuggestedTrace = scoredTraces[0] ?? null;
+    const suggestedTraceDataRows = fullSuggestedTrace
+      ? extractDataRows(fullSuggestedTrace)
+      : [];
+    if (suggestedTraceDataRows.length) {
+      logs.push(
+        `已从最优接口提取 ${suggestedTraceDataRows.length} 行数据用于字段映射`,
+      );
+    }
+    const suggestedRequestBody =
+      fullSuggestedTrace?.requestBody ?? undefined;
+
+    let finalUrl = "";
+    try {
+      finalUrl = activePage.url();
+    } catch {
+      finalUrl = `${origin}/#/dashboard`;
+    }
+
     return {
-      finalUrl: activePage.url(),
+      finalUrl,
       traces: scoredTraces,
       logs,
       menuNavigation,
       sessionExpired,
+      tableSnapshot,
+      suggestedTraceDataRows,
+      suggestedRequestBody,
     };
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
   }
 }
 
@@ -999,6 +1369,9 @@ function buildResult({
   logs,
   sessionExpired = false,
   cookies = null,
+  tableSnapshot = { headers: [], rows: [] },
+  suggestedTraceDataRows = [],
+  suggestedRequestBody,
 }) {
   const usefulTraces = selectUsefulTraces(traces);
   const suggestedTrace =
@@ -1022,6 +1395,9 @@ function buildResult({
     rawOutput: "",
     sessionExpired,
     cookies,
+    tableSnapshot,
+    suggestedTraceDataRows,
+    suggestedRequestBody,
   };
 }
 
@@ -1087,6 +1463,9 @@ async function main() {
     logs: browserResult.logs,
     sessionExpired: browserResult.sessionExpired,
     cookies,
+    tableSnapshot: browserResult.tableSnapshot,
+    suggestedTraceDataRows: browserResult.suggestedTraceDataRows,
+    suggestedRequestBody: browserResult.suggestedRequestBody,
   });
 
   if (args.json === "true") {

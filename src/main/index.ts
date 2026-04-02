@@ -5,13 +5,15 @@ import fs from 'node:fs/promises';
 import { generateCrawlerDraft } from '../generator/index.js';
 import { importRequirementDocument } from './services/documentParser.js';
 import { fetchLuminDirectory } from './services/luminDirectory.js';
-import { cancelPlatformLogin, runPlatformLogin } from './services/platformLogin.js';
+import { cancelPlatformLogin, compactLoginResult, runPlatformLogin } from './services/platformLogin.js';
 import { applyWritePlan, previewWritePlan, resolveAppContext } from './services/writePlan.js';
 import type {
   GenerationInput,
+  GeneratorPresetId,
   LuminDirectoryInput,
   PlatformAnalyzeGenerateInput,
   PlatformLoginInput,
+  PlatformRequestTrace,
   PlatformLoginProgress,
 } from '../shared/types.js';
 
@@ -37,11 +39,67 @@ function handleIpc<Args extends unknown[], Result>(
   });
 }
 
-function normalizeLabel(value: string) {
-  return value
-    .toLowerCase()
-    .replace(/[（(].*?[）)]/g, '')
-    .replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+const DATE_VALUE_PATTERN = /^\d{4}[-/]?\d{2}([-/]?\d{2})?$/;
+
+function toRelativeUrl(absoluteUrl: string): string {
+  try {
+    const parsed = new URL(absoluteUrl);
+    return parsed.pathname;
+  } catch {
+    return absoluteUrl;
+  }
+}
+
+function extractUrlQueryParams(absoluteUrl: string): Record<string, string> {
+  try {
+    const parsed = new URL(absoluteUrl);
+    const params: Record<string, string> = {};
+    parsed.searchParams.forEach((value, key) => {
+      params[key] = value;
+    });
+    return params;
+  } catch {
+    return {};
+  }
+}
+
+function parseRequestBody(body: string | undefined): Record<string, string> {
+  if (!body) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(body);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return Object.fromEntries(
+        Object.entries(parsed).map(([k, v]) => [k, String(v ?? '')]),
+      );
+    }
+  } catch { /* not JSON */ }
+
+  try {
+    const params = new URLSearchParams(body);
+    const result: Record<string, string> = {};
+    for (const [key, value] of params) {
+      result[key] = value;
+    }
+    if (Object.keys(result).length > 0) {
+      return result;
+    }
+  } catch { /* not form-encoded */ }
+
+  return {};
+}
+
+function substituteDateValues(params: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (DATE_VALUE_PATTERN.test(value.trim())) {
+      result[key] = 'this.date';
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
 }
 
 function inferResponseRowsPath(paths: string[]): string | undefined {
@@ -57,78 +115,136 @@ function inferResponseRowsPath(paths: string[]): string | undefined {
   return [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
-function inferRowKeys(paths: string[], rowsPath?: string): string[] {
-  const prefix = rowsPath ? `${rowsPath}[].` : '';
-  const keys = new Set<string>();
-  for (const path of paths) {
-    if (!prefix || !path.startsWith(prefix)) {
-      continue;
-    }
-    const nested = path.slice(prefix.length);
-    if (!nested) {
-      continue;
-    }
-    keys.add(nested);
+function isDisclosureMenuPath(menuPath: string | undefined): boolean {
+  if (!menuPath) {
+    return false;
   }
-  return [...keys];
+  return /披露中心|信息披露|综合查询/.test(menuPath);
 }
 
-function scoreKeyForLabel(label: string, key: string) {
-  const normalizedLabel = normalizeLabel(label);
-  const normalizedLeaf = normalizeLabel(label.split('-').pop() ?? label);
-  const upperKey = key.toUpperCase();
-  let score = 0;
+function isChartTrace(trace: PlatformRequestTrace | null | undefined): boolean {
+  if (!trace) {
+    return false;
+  }
+  const pathText = trace.responseFieldPaths.join(' ');
+  if (/chartAttr(\.series)?/i.test(pathText)) {
+    return true;
+  }
+  const urlText = `${trace.url} ${trace.responseBodySnippet ?? ''}`;
+  return /op=chart|writer_out_html|chartAttr/i.test(urlText);
+}
 
-  if (normalizedLeaf && normalizeLabel(key).includes(normalizedLeaf)) {
-    score += 40;
+function inferLegacySessionPreset(
+  generation: GenerationInput,
+  suggestedTrace: PlatformRequestTrace | null | undefined,
+  tableSnapshot: { headers: string[]; rows: string[][] },
+): GeneratorPresetId | undefined {
+  const hasTableSnapshot = tableSnapshot.headers.length > 0 || tableSnapshot.rows.length > 0;
+  const disclosure = isDisclosureMenuPath(generation.menuPath);
+
+  if (disclosure && isChartTrace(suggestedTrace)) {
+    return 'sessionid_info_disclosure_chart';
   }
 
-  const keywordRules: Array<[RegExp, RegExp]> = [
-    [/日期|结算日|月份|月度/, /(DATE|DAY|MONTH|MDATE|SBS_DAY|SBS_MONTH)/i],
-    [/时刻|时段/, /(PERIOD|TIME|KEY|SEG|POINT)/i],
-    [/状态/, /(STATE|STATUS)/i],
-    [/名称/, /(NAME|MC$|NAME$)/i],
-    [/时间/, /(TIME|DATE|UTIME|CFM_TIME)/i],
-    [/电量/, /(ENERGY|ENG|POWER|DL)/i],
-    [/电价|均价/, /(PRICE|DJ|JG)/i],
-    [/电费|费用|费/, /(FEE|FY|JE)/i],
-    [/负荷/, /(LOAD|FH)/i],
-    [/出力/, /(POWER|CL)/i],
-    [/输电|通道|断面|线路/, /(LINE|SECTION|PATH|CHANNEL|FLOW|POWER|DM|TX)/i],
-  ];
+  if (disclosure && hasTableSnapshot) {
+    return 'sessionid_info_disclosure_table';
+  }
 
-  for (const [labelPattern, keyPattern] of keywordRules) {
-    if (labelPattern.test(label) && keyPattern.test(upperKey)) {
-      score += 18;
+  if (hasTableSnapshot) {
+    return 'sessionid_homepage_fr_table';
+  }
+
+  return undefined;
+}
+
+function buildColumnToKeyMap(
+  tableRows: string[][],
+  apiDataRows: Record<string, unknown>[],
+): Map<number, string> {
+  const columnToKey = new Map<number, string>();
+  if (!apiDataRows.length || !tableRows.length) {
+    return columnToKey;
+  }
+
+  const apiKeys = Object.keys(apiDataRows[0]);
+  const colCount = Math.max(...tableRows.map((row) => row.length), 0);
+  const usedKeys = new Set<string>();
+
+  for (let colIdx = 0; colIdx < colCount; colIdx++) {
+    let bestKey = '';
+    let bestMatchCount = 0;
+
+    for (const key of apiKeys) {
+      if (usedKeys.has(key)) {
+        continue;
+      }
+      let matchCount = 0;
+      for (let rowIdx = 0; rowIdx < Math.min(tableRows.length, apiDataRows.length); rowIdx++) {
+        const cellValue = String(tableRows[rowIdx]?.[colIdx] ?? '').trim();
+        const apiValue = String(apiDataRows[rowIdx]?.[key] ?? '').trim();
+        if (cellValue && apiValue && cellValue === apiValue) {
+          matchCount++;
+        }
+      }
+      if (matchCount > bestMatchCount) {
+        bestMatchCount = matchCount;
+        bestKey = key;
+      }
+    }
+
+    if (bestKey && bestMatchCount > 0) {
+      columnToKey.set(colIdx, bestKey);
+      usedKeys.add(bestKey);
     }
   }
 
-  if (normalizedLabel && normalizeLabel(key).includes(normalizedLabel)) {
-    score += 24;
-  }
-
-  return score;
+  return columnToKey;
 }
 
-function inferResponseFieldHints(outputFields: string[], paths: string[], rowsPath?: string): string[] {
-  const rowKeys = inferRowKeys(paths, rowsPath);
-  const used = new Set<string>();
+function findMatchingColumnIndex(
+  outputField: string,
+  headers: string[],
+  usedIndices: Set<number>,
+): number {
+  const leaf = outputField.split('-').map((s) => s.trim()).filter(Boolean).pop() ?? outputField;
+
+  for (let i = 0; i < headers.length; i++) {
+    if (usedIndices.has(i)) continue;
+    if (headers[i] === outputField) return i;
+  }
+
+  for (let i = 0; i < headers.length; i++) {
+    if (usedIndices.has(i)) continue;
+    if (headers[i] === leaf) return i;
+  }
+
+  for (let i = 0; i < headers.length; i++) {
+    if (usedIndices.has(i)) continue;
+    if (headers[i].includes(leaf) || leaf.includes(headers[i])) return i;
+  }
+
+  return -1;
+}
+
+function inferResponseFieldHints(
+  outputFields: string[],
+  tableSnapshot: { headers: string[]; rows: string[][] },
+  apiDataRows: Record<string, unknown>[],
+): string[] {
+  const { headers, rows: tableRows } = tableSnapshot;
+  const columnToKey = buildColumnToKeyMap(tableRows, apiDataRows);
+  const usedIndices = new Set<number>();
+
   return outputFields
     .filter((field) => !['日期', '文件'].includes(field))
     .map((field) => {
-      const scored = rowKeys
-        .filter((key) => !used.has(key))
-        .map((key) => ({ key, score: scoreKeyForLabel(field, key) }))
-        .sort((a, b) => b.score - a.score);
-      const winner = scored[0];
-      if (winner && winner.score > 0) {
-        used.add(winner.key);
-        return winner.key;
-      }
-      const fallback = rowKeys.find((key) => !used.has(key));
-      if (fallback) {
-        used.add(fallback);
-        return fallback;
+      const colIdx = findMatchingColumnIndex(field, headers, usedIndices);
+      if (colIdx >= 0) {
+        const apiKey = columnToKey.get(colIdx);
+        if (apiKey) {
+          usedIndices.add(colIdx);
+          return apiKey;
+        }
       }
       return field;
     });
@@ -317,7 +433,8 @@ app.whenReady().then(() => {
         event.sender.send('platform:login-progress', progress);
       };
       sendProgress({ step: 'auth', message: '正在准备平台会话...', at: new Date().toISOString() });
-      return await runPlatformLogin(payload, sendProgress);
+      const fullResult = await runPlatformLogin(payload, sendProgress);
+      return compactLoginResult(fullResult);
     } catch (error) {
       console.error('[Crawler Studio][platform:login]', error);
       throw error;
@@ -331,25 +448,45 @@ app.whenReady().then(() => {
       };
       sendProgress({ step: 'auth', message: '正在准备平台会话...', at: new Date().toISOString() });
       const login = await runPlatformLogin(payload.login, sendProgress);
-      const responseRowsPath = inferResponseRowsPath(login.suggestedTrace?.responseFieldPaths ?? []);
-      const responseFieldHints = login.suggestedTrace?.responseFieldPaths?.length
-        ? inferResponseFieldHints(
-            payload.generation.outputFields,
-            login.suggestedTrace.responseFieldPaths,
-            responseRowsPath,
-          )
-        : payload.generation.responseFieldHints;
+
+      const suggestedTrace = login.suggestedTrace;
+      const responseRowsPath = inferResponseRowsPath(suggestedTrace?.responseFieldPaths ?? []);
+      const isFileType = payload.generation.templateKind === 'file';
+      const tableSnapshot = login.tableSnapshot ?? { headers: [], rows: [] };
+      const inferredLegacyPreset = inferLegacySessionPreset(payload.generation, suggestedTrace, tableSnapshot);
+
+      let responseFieldHints: string[];
+      if (isFileType) {
+        responseFieldHints = [];
+      } else {
+        const apiDataRows = login.suggestedTraceDataRows ?? [];
+        responseFieldHints = (apiDataRows.length > 0 && tableSnapshot.headers.length > 0)
+          ? inferResponseFieldHints(payload.generation.outputFields, tableSnapshot, apiDataRows)
+          : payload.generation.outputFields.filter((f) => !['日期', '文件'].includes(f));
+      }
+
+      const rawUrl = suggestedTrace?.url;
+      const requestUrl = rawUrl ? toRelativeUrl(rawUrl) : payload.generation.requestUrl;
+      const urlParams = rawUrl ? extractUrlQueryParams(rawUrl) : {};
+      const bodyParams = parseRequestBody(login.suggestedRequestBody);
+      const mergedParams = { ...urlParams, ...bodyParams };
+      const capturedRequestData = Object.keys(mergedParams).length > 0
+        ? substituteDateValues(mergedParams)
+        : undefined;
+
       const nextGeneration = {
         ...payload.generation,
-        requestMethod: login.suggestedTrace?.method ?? payload.generation.requestMethod,
-        requestUrl: login.suggestedTrace?.url ?? payload.generation.requestUrl,
-        responseRowsPath: responseRowsPath ?? payload.generation.responseRowsPath,
+        generatorPreset: inferredLegacyPreset ?? payload.generation.generatorPreset,
+        requestMethod: suggestedTrace?.method ?? payload.generation.requestMethod,
+        requestUrl: inferredLegacyPreset ? '' : (requestUrl ?? payload.generation.requestUrl),
+        responseRowsPath: inferredLegacyPreset ? '' : (responseRowsPath ?? payload.generation.responseRowsPath),
         responseFieldHints,
+        capturedRequestData: inferredLegacyPreset ? undefined : capturedRequestData,
       };
       sendProgress({ step: 'done', message: '接口结果已收到，正在生成代码草稿', at: new Date().toISOString() });
       const importResult = await importRequirementDocument(nextGeneration.docPath);
       const generation = generateCrawlerDraft(nextGeneration, importResult.extraction);
-      return { login, generation };
+      return { login: compactLoginResult(login), generation };
     } catch (error) {
       console.error('[Crawler Studio][platform:analyze-generate]', error);
       throw error;

@@ -3,6 +3,9 @@ export type PlatformId = string;
 export type RequirementSourceType = 'docx' | 'xlsx' | 'text' | 'unknown';
 export type GeneratorPresetId =
   | 'generic'
+  | 'sessionid_info_disclosure_chart'
+  | 'sessionid_info_disclosure_table'
+  | 'sessionid_homepage_fr_table'
   | 'phzjx_monthly_in_province_spot_simulated_settlement_electricity_side'
   | 'phzjx_daily_in_province_spot_simulated_settlement_summary_electricity_side'
   | 'phzjx_daily_in_province_spot_simulated_settlement_24_period_detail_electricity_side';
@@ -91,6 +94,7 @@ export interface GenerationInput {
   dateRangeHint: string;
   notes: string[];
   generatorPreset: GeneratorPresetId;
+  capturedRequestData?: Record<string, string>;
 }
 
 export interface GeneratedArtifact {
@@ -211,6 +215,11 @@ export interface PlatformRequestTrace {
   score: number;
 }
 
+export interface TableSnapshot {
+  headers: string[];
+  rows: string[][];
+}
+
 export interface PlatformLoginResult {
   success: boolean;
   tokenOk: boolean;
@@ -228,6 +237,9 @@ export interface PlatformLoginResult {
   rawOutput: string;
   sessionExpired?: boolean;
   cookies?: unknown;
+  tableSnapshot?: TableSnapshot;
+  suggestedTraceDataRows?: Record<string, unknown>[];
+  suggestedRequestBody?: string;
 }
 
 export interface PlatformLoginProgress {

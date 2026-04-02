@@ -131,6 +131,40 @@ function detectPhzjxPreset(title: string): RequirementTask['generatorPreset'] {
   return 'generic';
 }
 
+function detectLegacySessionPreset(
+  title: string,
+  menuPath: string,
+  frequencyText: string | undefined,
+  dimensionText: string | undefined,
+  outputFields: string[],
+): RequirementTask['generatorPreset'] {
+  const source = [title, menuPath, frequencyText ?? '', dimensionText ?? '', outputFields.join('、')].join('\n');
+
+  const looksLikeDisclosure =
+    /披露中心|信息披露|综合查询/.test(source) || /^综合查询\s*\/|^电网运行\s*\//.test(menuPath);
+  const looksLikeChart =
+    /曲线|潮流|负荷|出力|预测|趋势|96点|24点|时刻/.test(source) &&
+    outputFields.length > 0 &&
+    outputFields.length <= 4;
+
+  if (looksLikeDisclosure && looksLikeChart) {
+    return 'sessionid_info_disclosure_chart';
+  }
+
+  if (looksLikeDisclosure && outputFields.length >= 2) {
+    return 'sessionid_info_disclosure_table';
+  }
+
+  const looksLikeOldFrTable =
+    outputFields.length >= 3 &&
+    /时刻|节点|机组|电厂|电价|电力|潮流|负荷|联络线|断面|名称/.test(source);
+  if (looksLikeOldFrTable) {
+    return 'sessionid_homepage_fr_table';
+  }
+
+  return 'generic';
+}
+
 function inferTaskBucket(title: string, frequencyText?: string): OptionBucket {
   const source = `${title}\n${frequencyText ?? ''}`;
   if (/月|月度/.test(source)) {
@@ -226,13 +260,18 @@ function parseTaskSections(rawText: string): RequirementTask[] {
     const contentText = taskBlock.lines.find((line) => line.startsWith('内容：'))?.replace(/^内容：/, '');
     const templateKind = inferTemplateKind(contentText, rawOutputFields);
     const outputFields = templateKind === 'file' ? [] : rawOutputFields;
-    const generatorPreset = detectPhzjxPreset(taskBlock.title);
+    const menuPath = buildTaskMenuPath(taskBlock.title);
+    const phzjxPreset = detectPhzjxPreset(taskBlock.title);
+    const generatorPreset =
+      phzjxPreset !== 'generic'
+        ? phzjxPreset
+        : detectLegacySessionPreset(taskBlock.title, menuPath, frequencyText, dimensionText, outputFields);
     const recommendedBucket = inferTaskBucket(taskBlock.title, frequencyText);
 
     return {
       id: toTaskId(taskBlock.title),
       title: taskBlock.title,
-      menuPath: buildTaskMenuPath(taskBlock.title),
+      menuPath,
       featureName: getLastMenuLeaf(taskBlock.title),
       businessMeaning,
       frequencyText,
